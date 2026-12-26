@@ -1,20 +1,20 @@
 <div align="center">
 
-<!-- M5 阶段配图位：全栈架构视觉总览图
 <img src="docs/images/hero-architecture.png" alt="PCManager 企业级电脑运维与数字资产管理平台架构图" width="100%" />
--->
+
+<br/>
 
 # PCManager
 
 **企业级办公电脑集中运维 · 16:10 仿真 PC「设备墙」巡检 · 低内存双角色强保活 · 微信数字资产管控 · GitHub 全自动 OTA 平台**
 
-[![Go Server](https://img.shields.io/badge/Server-Go%201.24%20(CGO__ENABLED%3D0)-00ADD8?logo=go)](server/)
+[![Go Server](https://img.shields.io/badge/Server-Go%201.24%20(23.25%20MB%20Single%20Binary)-00ADD8?logo=go)](server/)
 [![Web Console](https://img.shields.io/badge/Console-Ant%20Design%20Pro%20V6-1677FF?logo=antdesign)](web/)
-[![Windows Client](https://img.shields.io/badge/Client-Go%20%2B%20MyGo%20GPU%20%C2%B7%200%20WebView2-0078D4?logo=windows)](client/)
+[![Windows Client](https://img.shields.io/badge/Client-Go%20%2B%20MyGo%20GPU%20(18.9%20MB%20%C2%B7%200%20WebView2)-0078D4?logo=windows)](client/)
 [![Multi-DB](https://img.shields.io/badge/Database-SQLite%20%7C%20PostgreSQL%20%7C%20MySQL-336791)](deploy/config.example.yaml)
 [![Auto OTA](https://img.shields.io/badge/Auto%20OTA-PikachuCN%2FPCManager-181717?logo=github)](docs/USER_MANUAL.md)
 
-[**3 分钟快速启动**](#-3-分钟快速启动) · [**架构全景**](#-架构全景) · [**核心能力巡礼**](#-核心能力巡礼) · [**客户端双轨打包**](#-windows-客户端双轨打包与-ed25519-签名) · [**使用与配置说明书**](docs/USER_MANUAL.md) · [**部署手册**](docs/DEPLOYMENT.md)
+[**3 分钟快速启动**](#-3-分钟快速启动) · [**仿真设备墙**](#1-1610-仿真-pc-平铺设备墙device-wall低带宽巡检大屏) · [**原生 GPU 客户端**](#3-go--mygo-纯-gpu-精简客户端与口令保护-it-运维工具箱) · [**微信数字资产**](#8-微信-3x4x-只读数字资产库与全公司客户撞单分析) · [**使用与配置说明书**](docs/USER_MANUAL.md) · [**部署手册**](docs/DEPLOYMENT.md)
 
 </div>
 
@@ -22,20 +22,103 @@
 
 ## ✨ 为什么选择 PCManager？
 
-**PCManager** 采用 **Go 单二进制一体化服务端（`embed.FS` 内嵌 Ant Design Pro V6 前端）+ Go & MyGo 纯 GPU 原生绘制 Windows 客户端** 全栈架构，专为数十至数千台企业办公电脑打造——彻底摆脱 `.NET` 大体积运行时与 `WebView2` 内存膨胀，兼顾**极低常驻内存、免 UAC 静默自升级、可视化设备墙巡检、合规透明远程协助、微信 3.x/4.x 只读数字资产分析与 MCMS V5 固定资产对账**：
+**PCManager** 采用 **Go 单二进制一体化服务端（`embed.FS` 内嵌 Ant Design Pro V6 前端，实测 ~23.25 MB）+ Go & MyGo 纯 GPU 原生绘制 Windows 客户端（实测 ~18.90 MB，零 WebView2）** 全栈架构，专为数十至数千台企业办公电脑打造——彻底摆脱 `.NET` 大体积运行时与 `WebView2` 多进程内存膨胀，兼顾**极低常驻内存、免 UAC 静默自升级、可视化设备墙巡检、合规透明远程协助、微信 3.x/4.x 只读数字资产分析与 MCMS V5 固定资产对账**：
 
-| 核心维度 | 传统方案 (`.NET WinForms` + HTTP 轮询) | **PCManager (Go 全栈 + MyGo 纯 GPU)** | 核心工程收益 |
+| 核心维度 | 传统方案 (`.NET WinForms` + HTTP 轮询) | **PCManager (Go 全栈 + MyGo 纯 GPU)** | 实测工程收益 |
 | :--- | :--- | :--- | :--- |
-| **客户端内存与依赖** | 自包含 ~50 MB，常驻 65~110 MB | **纯 Go + `mygo/ui` 原生 GPU（零 WebView2）**，后台常驻 **~12~18 MB** | 内存直降 **75%+**，关闭窗口立即释放 GPU 缓存 |
+| **客户端内存与体积** | 自包含 ~50 MB，常驻 65~110 MB | **18.90 MB 纯 Go + `mygo/ui` 原生 GPU（零 WebView2）**，便携静默常驻 **~25.8 MB**（双角色拆分态更低） | 内存与体积大幅压降，关闭窗口自动 `ClearDetachedCache` 释放 GPU 缓存 |
 | **保活与免 UAC 升级** | 仅开机启动项，覆盖 `Program Files` 易弹 UAC | **单 `exe` 双角色（`SCM 系统服务` + `桌面托盘`）**，被杀 3s 拉起，系统服务原子替换 + `.old.exe` 失败回滚 | **开机未登录即在线**，100% 免弹窗静默升级防变砖 |
 | **通信隧道模型** | 20 秒 HTTP 轮询 + 独立 SignalR | **`PC-Tunnel`（`Smux v2 over WebSocket`）单连接多路复用** + 一机一密 `DeviceSecret` | 指令毫秒级下发，客户端无需开放入站端口 |
-| **仿真 PC 设备墙** | 简单列表页，缺按需缩略图池与降级屏 | **16:10 仿真现代显示器矩阵**：有画面渲染高清缩略图，锁屏/无图优雅降级数字信息屏 | 平时 **0% 截屏 CPU 开销**，一键抓拍全墙与深色机房大屏 |
+| **仿真 PC 设备墙** | 简单列表页，缺按需缩略图池与降级屏 | **16:10 仿真现代显示器矩阵**：有画面渲染高清缩略图（~32 KB JPEG），锁屏/无图优雅降级数字信息屏 | 平时 **0% 截屏 CPU 开销**，一键抓拍全墙与深色机房大屏 |
 | **权限治理与数据库** | 单管理员账密 + 仅 SQLite | **多用户 + 29 项三级 RBAC + 分组 `DataScope` 行级隔离 + Passkey**；GORM 无缝切换 **SQLite / PG / MySQL** | 从小团队单机平滑演进至跨部门企业集群 |
 | **发版与资产协同** | 手工本地发包，缺乏固定资产联动 | **GitHub Actions 全自动构建多架构 Docker & Ed25519 签名双架构客户端**；原生对接 **MCMS V5 `FixedAsset`** | `git push origin v1.x.x` 一键发版，`docker compose pull` 10 秒升级 |
 
 ---
 
-## 🏗️ 架构全景
+## 🖥️ 核心界面巡礼与九大业务能力
+
+### 1. 16:10 仿真 PC 平铺「设备墙（Device Wall）」低带宽巡检大屏
+
+以 **16:10 现代极窄边框显示器 + 金属底座支架** 矩阵同屏平铺展示授权分组内全部受管办公电脑，支持紧凑/标准/高清三档机身尺寸、深浅机房大屏模式与自动轮询：
+- **有画面铺满真实桌面缩略图**：点击「一键抓拍全墙画面」时经 `PC-Tunnel` 按需下发 `capture_snapshot` 单帧抓拍（~25~35 KB JPEG）并持久化至 `SnapshotStore`，平时保持 **0 截屏开销**；
+- **无画面或锁屏优雅降级数字信息屏**：尚未抓拍、锁屏或离线的电脑自动渲染高对比度数字基础信息屏（MCMS 资产号 `ZC-xxxx`、电脑名与保管人、CPU/内存/C 盘紧凑进度条、内网/公网 IP、OS 与受管微信号数），悬停即可一键单机抓拍、进入实时远程桌面或查阅硬件详情。
+
+![PCManager 16:10 仿真 PC 平铺设备墙大屏](docs/images/ui-device-wall.png)
+
+---
+
+### 2. 运营总览大盘与多维负载预警
+
+一屏掌控全网办公电脑总数、在线率、MCMS 固定资产绑定率、受管微信号总数、全公司去重客户数与撞单率，同时展示近 7 天在线与审计趋势图、客户端版本分布饼图、CPU/内存/C 盘高负载告警排行与实时事件流。
+
+![PCManager 运营总览大盘](docs/images/ui-dashboard.png)
+
+---
+
+### 3. Go + MyGo 纯 GPU 精简客户端与口令保护 IT 运维工具箱
+
+客户端完全基于 `github.com/egoist/mygo` (`mygo/ui`) 原生 GPU 绘制，**零 WebView2、零 Emoji**，采用 Linear/Apple 克制深浅双色体系与单 `exe` 双角色架构：
+- **极简状态主屏**：展示连接状态、机器名/MCMS 资产号（`ZC-xxxx`）、服务端延迟、CPU/内存/C 盘迷你水表、微信归档状态与「立即同步 / 检查更新 / IT 运维工具箱」快捷入口；关闭窗口立即销毁句柄并释放 GPU 缓存；
+- **PBKDF2 口令解锁 IT 运维工具箱**（未安装便携态免密直开，安装态受本地口令保护）：集成 **U 盘自包含完整备份与非破坏还原**、**C 盘桌面/文档/微信 3.x&4.x 目录安全迁移**、**Windows KMS 合规激活与 ANSI/GBK 精准解码**、**Win32 `iphlpapi` 免提权 ICMP 测速折线图** 与 **服务器配置/环形日志**。
+
+![Go + MyGo 纯 GPU 精简状态主屏与 IT 运维工具箱双态实机图](docs/images/client-lite-ui.png)
+
+---
+
+### 4. 首次启动智能登录引导与 WebAuthn Passkey 安全体系
+
+- **开箱即测，改密即隐**：首次启动时控制台打印醒目初始凭据横幅，登录页顶部自动呈现蓝色初始凭据引导卡（`admin` / `admin123` + **「一键填入」** + 最新客户端 `.exe` 直链）；修改初始密码后 `/api/v1/auth/bootstrap-status` 永久置为 `false`，引导卡自动永久隐藏。
+- **Passkey + 29 项三级 RBAC + 分组 `DataScope`**：支持 Windows Hello / 指纹 / Face ID 免密登录；内置 `super_admin`、`it_ops`、`sales_auditor`、`viewer` 四套预设角色，支持自定义角色按部门分组执行行级数据隔离。
+
+![首次启动智能登录引导与 Passkey 免密登录](docs/images/ui-login.png)
+
+---
+
+### 5. 高密度办公电脑设备台账与批量远程运维
+
+按部门分组、在线态、C 盘空间告警、KMS 激活态、MCMS 绑定状态与客户端版本多维秒筛；支持批量下发远程命令、批量抓拍、批量调整升级通道；单机详情抽屉完整呈现硬件配置、磁盘清单、MCMS 资产卡片、远程命令输出历史与本机受管微信号。
+
+![高密度办公电脑设备台账](docs/images/ui-devices.png)
+
+---
+
+### 6. 新机入库中心：PowerShell 一行命令静默装机
+
+在管理后台选择目标分组与注册口令，自动生成含当前服务端地址与口令的 PowerShell 一键装机命令；IT 运维人员在新电脑管理员终端粘贴回车即可自动下载最新版 `pcmanager-agent.exe`、校验 `SHA-256`、安装并注册 `PCManagerService` 系统服务（开机未登录即上线，托盘被误杀 3 秒拉起）。
+
+![新机一键入库与 PowerShell 装机命令生成器](docs/images/ui-provision.png)
+
+---
+
+### 7. 合规透明实时远程桌面工作台（Smux `0x02` 低延迟推流）
+
+- **默认只读观察模式**：管理员打开远程桌面默认仅只读观察，不拦截键鼠且不打扰员工日常工作，服务端在 `observe` 态硬拦截一切输入帧；
+- **一键切换键鼠接管模式**：具备 `device:remote:control` 权限的管理员切换控制模式后，被控端桌面顶部立即弹出 Win32 置顶点击穿透红色提示条（*「IT 运维管理员正在远程协助本机」*）；支持多显示器切换、画质/FPS 调节、文本剪贴板、组合快捷键与侧边远程命令终端；离开页面立即关流并销毁提示条。
+
+![实时远程桌面工作台](docs/images/ui-remote-desktop.png)
+
+---
+
+### 8. 微信 3.x / 4.x 只读数字资产库与全公司客户撞单分析
+
+- **全程只读与 `AES-256-GCM` 密钥托管**：纯 Go 无 CGO SQLCipher-4 分页只读解密，绝不注入 DLL、绝不修改微信数据库；数据库解密密钥统一经 `AES-256-GCM`（`enc:v1:`）加密落库，二次同步优先复用服务端缓存密钥首页校验（~0.5s 免扫内存）；
+- **原始 `wxId` 全公司去重与撞单高亮**：始终以不可变微信原始 ID（兼容早期非 `wxid_` 自定义原始号）去重并实时计算 `SalesCount`，一键筛选被多个销售重复添加的 **撞单 VIP 客户** 并排对比备注与标签，且管理等级/标签绝不被自动同步覆盖；
+- **按需聊天与媒体/语音 + CRM 兼容**：按指定客户增量拉取 64 位应用消息（转账/红包/文件/链接/引用），按需提取单字节 XOR 原图与 `media_0.db` SILK 语音，完整兼容 `/api/crm/*` 增量同步接口与可选 AI 概览。
+
+![微信全公司去重客户库与多销售撞单高亮分析](docs/images/ui-wechat-assets.png)
+
+---
+
+### 9. GitHub 全自动 OTA 升级与 MCMS V5 固定资产对账
+
+- **GitHub Auto-OTA 与防失联熔断**：默认绑定 `PikachuCN/PCManager` 一键/定时同步最新 Windows `amd64`/`arm64` 客户端包，强制校验 `SHA256SUMS.txt` 与可选 Ed25519 `.sig` 签名；支持 `stable`/`beta`/`manual` 通道灰度分发，客户端原子替换 + `--healthcheck` 自检失败自动回滚 `.old.exe`，单版本连续失败 3 次服务端自动熔断切入 `manual`；
+- **MCMS V5 固定资产对账**：通过 `X-Access-Key` + `X-Secret-Key` 对接 MCMS V5 `/api/open/fixed-asset`，按 `ExternalSystem="pc-mgmt"` / `HardwareUUID` → `SerialNumber` → `Hostname` 幂等关联 `ZC-xxxx` 固定资产编号、保管人与位置，支持缺失硬件参数自动回补。
+
+![GitHub 全自动 OTA 升级中心与 MCMS V5 固定资产对账](docs/images/ui-ota-mcms.png)
+
+---
+
+## 🏗️ 系统架构全景
 
 ```mermaid
 flowchart TB
@@ -45,10 +128,10 @@ flowchart TB
         SVC <-->|"Named Pipe IPC (\\\\.\\pipe\\PCManagerAgentIPC)"| TRAY
     end
 
-    subgraph Server["Go 单二进制一体化服务端 (CGO_ENABLED=0 · embed.FS)"]
+    subgraph Server["Go 单二进制一体化服务端 (CGO_ENABLED=0 · embed.FS · 23.25 MB)"]
         API["Gin REST API + WebAuthn Passkey + JWT<br/>29 项三级 RBAC + 分组 DataScope 行级隔离"]
         TUN["PC-Tunnel 网关 (Smux v2 over WS)<br/>0x01 CONTROL_RPC · 0x02 DESKTOP_STREAM"]
-        WALL["SnapshotStore 设备墙快照中心<br/>按需 ~25KB 抓拍 · 平时 0 截屏开销"]
+        WALL["SnapshotStore 设备墙快照中心<br/>按需 ~30KB 抓拍 · 平时 0 截屏开销"]
         WX["微信数字资产引擎<br/>原始 wxId 去重撞单 · AES-256-GCM 密钥库 · 按需语音/AI"]
         OTA["GitHub Auto-OTA & Ed25519 验签<br/>3 次失败熔断 · PowerShell 一键装机生成器"]
         DB[("GORM v2 三数据库存储<br/>SQLite WAL | PostgreSQL | MySQL")]
@@ -62,21 +145,6 @@ flowchart TB
     Web <-->|"HTTPS + WS /api/v1/*"| API
     API --> TUN & WALL & WX & OTA & DB
 ```
-
----
-
-## 🖥️ 核心能力巡礼
-
-> **注（M1 初版说明）**：以下八大核心模块已预留 `docs/images/` 实机配图槽位，M5 全栈融合验收阶段将补充真实运行高清截图。
-
-1. **16:10 仿真 PC 平铺「设备墙」（`/devices/wall`）**：现代极窄边框显示器 + 金属底座矩阵；有抓拍时铺满真实桌面缩略图，无画面或锁屏时自动切换高对比度数字信息屏（`ZC-xxxx` 资产号、电脑名/保管人、CPU/内存/C 盘进度条、IP 与微信号数）；支持深色机房大屏与一键全墙抓拍。<!-- M5: docs/images/ui-device-wall.png -->
-2. **运营总览大盘与智能引导（`/dashboard` & `/user/login`）**：首启蓝色初始凭据卡改密即永久隐藏；Passkey 免密登录；一屏掌握在线率、MCMS 绑定率、微信撞单率、高负载预警与版本分布。<!-- M5: docs/images/ui-dashboard.png -->
-3. **高密度设备台账与新机一行命令入库（`/devices/list` & `/devices/provision`）**：多维秒筛、批量命令与通道调度；PowerShell 一键装机脚本自动下载校验并静默注册系统服务上线。<!-- M5: docs/images/ui-devices.png -->
-4. **合规透明实时远程桌面（`/remote/desktop/:id`）**：基于 Smux `0x02` 低延迟二进制帧流；默认只读观察模式零打扰，切换键鼠接管模式时被控端立即弹出 Win32 置顶点击穿透红色提示条；支持多显示器切换与侧边命令终端。<!-- M5: docs/images/ui-remote-desktop.png -->
-5. **微信 3.x / 4.x 只读数字资产与撞单中心（`/wechat/*`）**：严守全程只读红线与 `AES-256-GCM` 密钥托管复用（~0.5s 免扫内存）；按原始 `wxId` 全公司去重与 `SalesCount > 1` 撞单高亮对比；按需同步 64 位应用消息、单字节 XOR 原图与 `silk-wasm` 语音播放；100% 兼容 `/api/crm/*` 增量同步。<!-- M5: docs/images/ui-wechat-assets.png -->
-6. **GitHub 全自动 OTA 与 MCMS V5 资产对账（`/ota/releases` & `/integration/mcms`）**：自动同步 `PikachuCN/PCManager` Releases、强制 SHA-256 + Ed25519 验签、3 次失败自动熔断；一键对账 MCMS V5 `FixedAsset`（`ExternalSystem="pc-mgmt"` / SN / Hostname）同步 `ZC-xxxx` 与硬件回补。<!-- M5: docs/images/ui-ota-mcms.png -->
-7. **Go + MyGo 纯 GPU 精简客户端与 IT 运维工具箱（`client/`）**：零 WebView2、零 Emoji、Linear/Apple 克制极简主屏；口令解锁后内置自包含备份还原、C 盘桌面/文档/微信目录迁移、KMS 合规激活、免提权 ICMP 网络测速折线图与服务器配置。<!-- M5: docs/images/client-lite-ui.png -->
-8. **三级 RBAC 与分组 `DataScope` 行级隔离（`/system/*`）**：29 项精细权限码、4 套预设角色、部门分组数据范围隔离、全量操作审计日志与数据库在线热备份。
 
 ---
 
@@ -105,7 +173,7 @@ docker compose --profile mysql up -d
 docker compose pull && docker compose up -d
 ```
 
-启动后访问 **`http://localhost:5000`**，使用初始账号 **`admin` / `admin123`** 登录并立即修改密码。
+启动后访问 **`http://localhost:5000`**，点击登录页引导卡一键填入初始账号 **`admin` / `admin123`** 登录并立即修改密码。
 
 ### 方式二：源码全栈一体化编译（产出内嵌前端的单二进制）
 
@@ -185,6 +253,6 @@ PCManager/
 ├── web/                        # Ant Design Pro V6 管理后台 (16:10 仿真 PC 设备墙, 实时远程桌面, 微信资产中心, OTA & RBAC)
 ├── deploy/                     # config.example.yaml, Nginx HTTPS/WebSocket 反代模板, Linux systemd 守护单元
 ├── scripts/                    # 全栈构建 (build-all.*), 客户端双轨打包 (build-client.ps1), Ed25519 密钥生成 (generate-ota-keys.*)
-├── docs/                       # 协议规范、部署手册、MCMS 集成契约、路线图、使用说明书与配图目录 (docs/images/)
+├── docs/                       # 协议规范、部署手册、MCMS 集成契约、路线图、使用说明书与 12 张高清架构/界面实机配图 (docs/images/)
 └── .github/workflows/          # CI 自动校验 (ci.yml) 与 v* Tag 多平台服务端 + GHCR 多架构镜像 + 签名客户端发版 (release.yml)
 ```

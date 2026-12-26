@@ -2,6 +2,8 @@
 
 本说明书面向企业 IT 运维工程师、数字资产管理员与系统部署人员，全面涵盖 **PCManager** 的快速部署、首次登录引导、Windows 客户端双层界面与运维工具箱、批量新机入库、16:10 仿真 PC 设备墙、远程桌面协助、微信数字资产与撞单分析、GitHub 全自动 OTA、MCMS V5 对账及全量配置参数字典。
 
+![PCManager 全栈架构与双角色保活视觉总览](images/hero-architecture.png)
+
 ---
 
 ## 目录
@@ -32,7 +34,7 @@ docker compose up -d
 
 **单二进制直接运行**：
 ```powershell
-# Windows 源码全栈编译并运行
+# Windows 源码全栈编译并运行（产出 ~23.25 MB 服务端与 ~18.90 MB 客户端）
 .\scripts\build-all.ps1 -Version "v1.0.0" -IncludeClient
 .\dist\pcmanager.exe
 ```
@@ -47,19 +49,25 @@ docker compose up -d
    - 登录后请立即在右上角菜单 **「修改密码」** 完成改密；改密成功后 `/api/v1/auth/bootstrap-status` 永久返回 `needsPasswordChange: false`，引导卡片自动永久隐藏。
 3. 改密后可在个人中心绑定 **WebAuthn Passkey**（Windows Hello / 指纹 / Face ID / 安全密钥），后续支持一键免密登录（生产域名需启用 HTTPS）。
 
+![首次登录蓝色智能凭据引导与 Passkey 页](images/ui-login.png)
+
+登录后默认进入 **运营总览大盘（`/dashboard`）**，直观呈现全网在线率、MCMS 固定资产绑定率、微信撞单率、近 7 天趋势与高负载电脑预警排行：
+
+![运营总览大盘](images/ui-dashboard.png)
+
 ---
 
 ## 2. Windows 客户端双轨构建、运行模式与防失联保护
 
 ### 2.1 客户端三种运行模式
 
-PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`（纯 Go + `mygo/ui` GPU 原生绘制，零 WebView2，无需安装 `.NET` 或 `VC++`）：
+PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`（纯 Go + `mygo/ui` GPU 原生绘制，约 18.90 MB，零 WebView2，无需安装 `.NET` 或 `VC++`）：
 
-| 运行模式 | 触发方式 | 内存占用 | 典型场景与行为 |
+| 运行模式 | 触发方式 | 内存表现 | 典型场景与行为 |
 | :--- | :--- | :--- | :--- |
-| **系统服务模式 (`--service`)** | Windows SCM 开机自启（`PCManagerService`） | ~7 MB | 运行于 Session 0，**开机未登录即上线**；维持 `PC-Tunnel` 长连接、响应系统命令、执行免 UAC 原子 OTA 升级，并每 3 秒巡检守护当前用户桌面托盘 |
-| **桌面托盘模式 (`--tray`)** | 由系统服务在活跃桌面会话自动拉起 | ~10~14 MB | 默认仅驻留 Win32 任务栏图标不建 GPU 窗口；通过命名管道响应抓拍/远控/微信只读采集；点击托盘打开精简主屏，关闭窗口立即释放 GPU 缓存 |
-| **便携开发模式（无参数）** | 在未安装目录直接双击运行 | ~15~18 MB | 单进程同时提供隧道连接与托盘界面，**IT 运维工具箱免口令直开**，适合开发联调或 IT 带 U 盘现场救急 |
+| **系统服务模式 (`--service`)** | Windows SCM 开机自启（`PCManagerService`） | ~7~12 MB | 运行于 Session 0，**开机未登录即上线**；维持 `PC-Tunnel` 长连接、响应系统命令、执行免 UAC 原子 OTA 升级，并每 3 秒巡检守护当前用户桌面托盘 |
+| **桌面托盘模式 (`--tray`)** | 由系统服务在活跃桌面会话自动拉起 | ~10~15 MB | 默认仅驻留 Win32 任务栏图标不建 GPU 窗口；通过命名管道响应抓拍/远控/微信只读采集；点击托盘打开精简主屏，关闭窗口立即 `ClearDetachedCache` 释放 GPU 缓存 |
+| **便携开发模式（无参数）** | 在未安装目录直接双击运行 | 静默实测 ~25.8 MB | 单进程同时提供隧道连接与托盘界面，**IT 运维工具箱免口令直开**，适合开发联调或 IT 带 U 盘现场救急 |
 
 ### 2.2 本地双轨编译（记忆开发地址 vs 空地址通用 OTA 包）
 
@@ -81,7 +89,7 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
 ### 2.3 地址优先级与双层防失联保护
 
 1. **升级空地址包 100% 保留配置**：客户端升级通用包覆盖 `.exe` 时绝不清空 `%ProgramData%\PCManager\agent.json`，保留已绑定的 `serverUrl`、`deviceId` 与 `deviceSecret`。
-2. **启动自检与自动回滚**：原子替换新版本前自动备份原文件为 `pcmanager-agent.old.exe`，随后执行 `--healthcheck` 子进程校验；自检或启动失败立即回滚 `.old.exe` 并上报 `rolled_back`。
+2. **启动自检与自动回滚**：原子替换新版本前自动备份原文件为 `pcmanager-agent.old.exe`，随后执行 `--healthcheck` 子进程校验；自检或启动失败立即回滚 `.old.exe` 并上报 `ROLLED_BACK`。
 3. **新服务器 5 次连败自动回退**：通过后台或工具箱切换至新服务器地址前，客户端自动备份旧服务器凭据；若连续 5 次隧道握手失败，自动恢复上一个已验证连通的服务器配置。
 
 ---
@@ -98,6 +106,12 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
    ```
 4. 脚本将自动下载最新版 `pcmanager-agent.exe`、校验 `SHA-256`、安装至 `%ProgramFiles%\PCManager\`、注册 `PCManagerService` 系统服务（含故障自动重启恢复策略）并立即连接上线。
 
+![新机一键入库与 PowerShell 装机命令生成器](images/ui-provision.png)
+
+电脑上线后即可在 **电脑设备中心 → 设备台账（`/devices/list`）** 按分组、在线态、磁盘告警、KMS 激活与 MCMS 资产状态秒筛，执行批量命令或查阅单机详情：
+
+![高密度办公电脑设备台账](images/ui-devices.png)
+
 ### 方式二：手动命令行静默安装 / 卸载
 
 ```powershell
@@ -111,6 +125,8 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
 ---
 
 ## 4. 客户端精简主屏与 IT 运维工具箱操作指南
+
+![Go + MyGo 纯 GPU 客户端精简主屏与 IT 运维工具箱双态实机图](images/client-lite-ui.png)
 
 ### 4.1 极简状态主屏
 
@@ -137,14 +153,18 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
 
 - 以 **16:10 现代极窄边框显示器 + 底座支架** 同屏平铺所有授权分组内的受管办公电脑；
 - 支持按分组/在线态/关键字筛选，支持「紧凑巡检 / 标准屏幕 / 高清大屏」三档布局与 **深色机房大屏全屏模式**；
-- **平时 0 截屏开销**：仅在点击 **「一键抓拍全墙画面」** 或开启 30s/60s/5m 定时轮询时按需抓取 ~25KB JPEG 缩略图；
+- **平时 0 截屏开销**：仅在点击 **「一键抓拍全墙画面」** 或开启 30s/60s/5m 定时轮询时按需抓取 ~30 KB JPEG 缩略图；
 - **无画面优雅降级**：处于锁屏或未抓拍状态的电脑自动切换为高对比度数字信息屏，清晰呈现 `ZC-xxxx` 资产号、电脑名/保管人、CPU/内存/C 盘进度条、内网/公网 IP 与微信号数。
+
+![16:10 仿真 PC 显示器平铺设备墙](images/ui-device-wall.png)
 
 ### 5.2 实时远程桌面工作台（`/remote/desktop/:id`）
 
-- **默认只读观察模式**：进入远控页默认仅查看画面，不拦截键鼠且不打扰员工工作；
+- **默认只读观察模式**：进入远控页默认仅查看画面，服务端硬拦截所有键鼠/剪贴板帧，不打扰员工工作；
 - **一键切换键鼠接管模式**：具备 `device:remote:control` 权限的管理员点击切换控制模式后，被控端屏幕顶部立即显示 Win32 置顶点击穿透红色提示条：*「IT 运维管理员正在远程协助本机」*，满足企业合规透明要求；
 - **多屏与快捷运维**：支持多显示器自由切换、画质/FPS 实时调节、文本剪贴板单向发送、快捷组合键及侧边远程命令终端抽屉；关闭页面或切换只读立即销毁客户端推流与提示条。
+
+![实时远程桌面工作台](images/ui-remote-desktop.png)
 
 ---
 
@@ -160,21 +180,27 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
 3. **按需聊天记录、媒体与语音播放**：点击单个客户触发「同步聊天」按需拉取 `message_N.db` 增量记录（完整解析 64 位应用子类型：转账/红包/文件/链接/引用），按需查看原图并在浏览器通过 `silk-wasm` 原生解码播放 SILK 语音；临时媒体默认保留 7 天自动清理。
 4. **CRM 开放接口**：在服务端配置 `PCM_CRM_API_KEY` 后，企业 CRM 可通过 `X-Api-Key` 调用 `GET /api/crm/contacts?updatedSince=...` 实现增量客户同步并通过 `PUT /api/crm/contacts/:wxid` 回写管理标签。
 
+![微信全公司去重客户库与多销售撞单高亮分析](images/ui-wechat-assets.png)
+
 ---
 
 ## 7. GitHub 全自动 OTA 升级、Ed25519 验签与熔断管理
 
-1. **直连同步**：服务端默认绑定 `PikachuCN/PCManager`，在 **OTA 版本中心（`/ota/releases`）** 点击「从 GitHub 同步」或开启自动轮询，即可自动下载最新 Windows `amd64`/`arm64` 客户端包并校验 `SHA256SUMS.txt` 与 Ed25519 `.sig` 签名。
-2. **通道与灰度分发**：设备支持划分为 `stable`（稳定通道）、`beta`（灰度测试通道）与 `manual`（手动通道）；可先对 IT 测试组推送 `beta`，验证稳定后再全量激活 `stable`。
+1. **直连同步**：服务端默认绑定 `PikachuCN/PCManager`，在 **OTA 版本中心（`/ota/releases`）** 点击「从 GitHub 同步」或开启自动轮询，即可自动下载最新 Windows `amd64`/`arm64` 客户端包并校验 `SHA256SUMS.txt` 与 Ed25519 `.sig` 签名；本地上传 `.exe` 在服务端配置 `PCM_OTA_PUBLIC_KEY` 时同样强制校验 `.sig` 签名。
+2. **通道与灰度分发**：设备支持划分为 `stable`（稳定通道）、`beta`（灰度测试通道）与 `manual`（手动通道）；可按指定设备、部门分组、通道或全量在线匹配电脑下发升级任务。
 3. **异常熔断**：若某台电脑对同一目标版本连续升级失败 3 次，服务端自动将该设备切入 `manual` 通道并标记熔断告警，避免异常环境反复重试。
+
+![GitHub 全自动 OTA 客户端版本库与灰度推送中心](images/ui-ota-releases.png)
 
 ---
 
 ## 8. RBAC 权限隔离、MCMS V5 对账与数据库备份
 
-1. **多角色与部门 `DataScope` 行级隔离**：进入 **系统与权限管理（`/system/roles`）**，可基于 29 项细粒度权限码灵活装配角色，并将角色数据范围限定为「全部设备」或「指定部门分组」（例如区域销售总监仅可查看本部门电脑的微信撞单情况，无法越权查看其他部门或发起远程控制）。
+1. **多角色与部门 `DataScope` 行级隔离**：进入 **系统与权限管理（`/system/roles`）**，可基于 29 项细粒度权限码灵活装配角色，并将角色数据范围限定为「全部设备」或「指定部门分组」（例如区域销售总监仅可查看本部门电脑的微信撞单情况，跨组访问自动返回 `403 Forbidden`）。
 2. **MCMS V5 固定资产对账**：进入 **资产与开放平台 → MCMS V5 对接（`/integration/mcms`）** 配置 MCMS 服务地址与 `ak_`/`sk_` 即可自动按 `pc-mgmt` / `SN` / `Hostname` 关联 `ZC-xxxx` 资产编号与保管人；MCMS 侧三步开启接口代码详见 [`docs/MCMS_V5_INTEGRATION.md`](MCMS_V5_INTEGRATION.md)。
-3. **在线热备份与审计日志**：在 **系统管理 → 审计与备份（`/system/logs`）** 随时查阅全部管理操作审计留痕，并一键生成下载数据库热备份。
+3. **在线热备份与审计日志**：在 **系统管理 → 审计与备份（`/system/logs`）** 随时按用户名与操作类型筛选查阅全部管理审计留痕，并一键生成下载数据库热备份。
+
+![MCMS V5 固定资产台账双向对账中心](images/ui-mcms-integration.png)
 
 ---
 

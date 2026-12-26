@@ -23,6 +23,7 @@ CLIENT_ARCH="amd64"
 CLI_VERSION=""
 AGENT_SERVER_URL="${AGENT_SERVER_URL:-}"
 AGENT_ENROLLMENT_TOKEN="${AGENT_ENROLLMENT_TOKEN:-}"
+AGENT_BRAND_NAME="${AGENT_BRAND_NAME:-}"
 OTA_PUBLIC_KEY="${OTA_PUBLIC_KEY:-}"
 
 while [[ $# -gt 0 ]]; do
@@ -37,10 +38,12 @@ while [[ $# -gt 0 ]]; do
     --agent-server-url=*) AGENT_SERVER_URL="${1#*=}"; shift ;;
     --agent-enrollment-token) AGENT_ENROLLMENT_TOKEN="${2:-}"; shift 2 ;;
     --agent-enrollment-token=*) AGENT_ENROLLMENT_TOKEN="${1#*=}"; shift ;;
+    --agent-brand-name) AGENT_BRAND_NAME="${2:-}"; shift 2 ;;
+    --agent-brand-name=*) AGENT_BRAND_NAME="${1#*=}"; shift ;;
     --ota-public-key) OTA_PUBLIC_KEY="${2:-}"; shift 2 ;;
     --ota-public-key=*) OTA_PUBLIC_KEY="${1#*=}"; shift ;;
     *)
-      echo "[错误] 未知参数：$1（支持 --version / --skip-web / --with-client / --client-arch / --agent-server-url / --agent-enrollment-token / --ota-public-key）" >&2
+      echo "[错误] 未知参数：$1（支持 --version / --skip-web / --with-client / --client-arch / --agent-server-url / --agent-enrollment-token / --agent-brand-name / --ota-public-key）" >&2
       exit 1
       ;;
   esac
@@ -121,6 +124,10 @@ if [[ "${INCLUDE_CLIENT}" == "true" ]]; then
   CLIENT_OUT="${DIST_DIR}/pcmanager-agent.exe"
   CLIENT_VER_OUT="${DIST_DIR}/PCManager-Agent-${VERSION}-windows-${CLIENT_ARCH}.exe"
   CLIENT_LDFLAGS="-s -w -H=windowsgui -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME} -X main.DefaultServerURL=${AGENT_SERVER_URL} -X main.DefaultEnrollmentToken=${AGENT_ENROLLMENT_TOKEN} -X main.OtaPublicKey=${OTA_PUBLIC_KEY}"
+  if [[ -n "${AGENT_BRAND_NAME}" ]]; then
+    SAFE_BRAND="${AGENT_BRAND_NAME//\'/}"
+    CLIENT_LDFLAGS="${CLIENT_LDFLAGS} -X 'main.DefaultBrandName=${SAFE_BRAND}'"
+  fi
   (
     cd "${CLIENT_DIR}"
     CGO_ENABLED=0 GOTOOLCHAIN=auto GOOS=windows GOARCH="${CLIENT_ARCH}" \

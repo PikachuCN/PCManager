@@ -508,3 +508,201 @@ func TestEndToEndTunnelWallDesktopRBACCRMAndOpenAPI(t *testing.T) {
 		t.Fatalf("expected SPA fallback HTML, got status=%d body=%s", resp.StatusCode, string(raw))
 	}
 }
+
+func TestSystemBrandingCustomizationAndRealtimeBroadcast(t *testing.T) {
+	srv, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	// 1. Default branding across public & authenticated endpoints
+	for _, ep := range []string{"/api/v1/system/version", "/api/v1/auth/bootstrap-status"} {
+		resp, raw := doJSON(t, http.MethodGet, ts.URL+ep, nil, nil)
+		if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"PCManager"`) {
+			t.Fatalf("%s missing default agentBrandName: status=%d body=%s", ep, resp.StatusCode, string(raw))
+		}
+	}
+
+	adminTok := loginAdmin(t, ts.URL, "admin", "admin123")
+	adminHdr := map[string]string{"Authorization": "Bearer " + adminTok}
+
+	resp, raw := doJSON(t, http.MethodGet, ts.URL+"/api/v1/system/branding", adminHdr, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"PCManager"`) || !strings.Contains(string(raw), `"defaultBrandName":"PCManager"`) {
+		t.Fatalf("GET /api/v1/system/branding failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Viewer role: GET allowed, PUT denied (403)
+	var viewerRole model.Role
+	srv.db.Where("code = ?", "viewer").First(&viewerRole)
+	vHash, _ := auth.HashPassword("viewer123")
+	vUser := model.User{Username: "brand_viewer", PasswordHash: vHash, Status: 1}
+	srv.db.Create(&vUser)
+	srv.db.Create(&model.UserRole{UserID: vUser.ID, RoleID: viewerRole.ID})
+	vTok := loginAdmin(t, ts.URL, "brand_viewer", "viewer123")
+	vHdr := map[string]string{"Authorization": "Bearer " + vTok}
+
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/api/v1/system/branding", vHdr, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("viewer should read /system/branding, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, http.MethodPut, ts.URL+"/api/v1/system/branding", vHdr, map[string]string{"agentBrandName": "非法修改"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("viewer must NOT update /system/branding, got %d", resp.StatusCode)
+	}
+
+	// 2. Over-length (>32 runes) validation -> 400
+	tooLong := strings.Repeat("企", 33)
+	resp, raw = doJSON(t, http.MethodPut, ts.URL+"/api/v1/system/branding", adminHdr, map[string]string{"agentBrandName": tooLong})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "32") {
+		t.Fatalf("expected 400 for >32 rune brand name, got (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 3. Connect an online Smux v2 agent to verify real-time update_branding broadcast & heartbeat ACK
+	resp, raw = doJSON(t, http.MethodPost, ts.URL+"/api/v1/agent/enroll", nil, map[string]any{
+		"token":         "PCM-DEFAULT-ENROLL-2026",
+		"hardwareUuid":  "HW-BRAND-001",
+		"hostname":      "BRAND-PC-01",
+		"clientVersion": "1.0.0",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"PCManager"`) {
+		t.Fatalf("initial enroll failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var enrollEnv struct {
+		Data struct {
+			DeviceID     string `json:"deviceId"`
+			DeviceSecret string `json:"deviceSecret"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &enrollEnv)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/agent/tunnel"
+	dialHdr := http.Header{}
+	dialHdr.Set("X-Device-ID", enrollEnv.Data.DeviceID)
+	dialHdr.Set("X-Device-Secret", enrollEnv.Data.DeviceSecret)
+	dialHdr.Set("X-Client-Version", "1.0.0")
+
+	agentWS, _, err := websocket.DefaultDialer.Dial(wsURL, dialHdr)
+	if err != nil {
+		t.Fatalf("dial agent tunnel: %v", err)
+	}
+	defer agentWS.Close()
+
+	clientSmux, err := smux.Client(tunnel.NewWSNetConn(agentWS), tunnel.SmuxConfig())
+	if err != nil {
+		t.Fatalf("smux client: %v", err)
+	}
+	defer clientSmux.Close()
+
+	ctrlStream, err := clientSmux.OpenStream()
+	if err != nil {
+		t.Fatalf("open control stream: %v", err)
+	}
+	_, _ = ctrlStream.Write([]byte{tunnel.StreamControlRPC})
+
+	// Wait until server registers the control stream by sending one initial heartbeat
+	_ = tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlFrame{
+		ID:     "hb-init",
+		Type:   tunnel.FrameTypeRequest,
+		Action: tunnel.ActionHeartbeat,
+	})
+	if ack, err := tunnel.ReadControlFrame(ctrlStream); err != nil || ack.ID != "hb-init" {
+		t.Fatalf("initial heartbeat ack failed: %+v err=%v", ack, err)
+	}
+
+	// Listen for inbound update_branding event frames on agent control stream
+	brandEvents := make(chan string, 4)
+	hbAcks := make(chan string, 4)
+	go func() {
+		for {
+			f, rErr := tunnel.ReadControlFrame(ctrlStream)
+			if rErr != nil {
+				return
+			}
+			if f.Action == tunnel.ActionUpdateBranding {
+				var pl struct {
+					AgentBrandName string `json:"agentBrandName"`
+				}
+				_ = json.Unmarshal(f.Payload, &pl)
+				brandEvents <- pl.AgentBrandName
+			} else if f.Type == tunnel.FrameTypeResponse && f.Action == tunnel.ActionHeartbeat {
+				var pl struct {
+					AgentBrandName string `json:"agentBrandName"`
+				}
+				_ = json.Unmarshal(f.Payload, &pl)
+				hbAcks <- pl.AgentBrandName
+			}
+		}
+	}()
+
+	// 4. Update branding (with surrounding spaces & control chars to verify sanitization)
+	resp, raw = doJSON(t, http.MethodPut, ts.URL+"/api/v1/system/branding", adminHdr, map[string]string{
+		"agentBrandName": "  智企电脑管家\r\n\t ",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"智企电脑管家"`) || !strings.Contains(string(raw), `"pushedOnlineCount":1`) {
+		t.Fatalf("PUT /api/v1/system/branding failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	select {
+	case got := <-brandEvents:
+		if got != "智企电脑管家" {
+			t.Fatalf("expected live Smux update_branding='智企电脑管家', got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for real-time update_branding Smux event")
+	}
+
+	// Verify persistence in sys_settings & AuditLog action="system.branding.update"
+	var setting model.SystemSetting
+	if err := srv.db.Where(model.SystemSetting{Key: "agent_brand_name"}).First(&setting).Error; err != nil || setting.Value != "智企电脑管家" {
+		t.Fatalf("expected persisted sys_settings agent_brand_name='智企电脑管家', got %+v err=%v", setting, err)
+	}
+	var auditCnt int64
+	srv.db.Model(&model.AuditLog{}).Where("action = ?", "system.branding.update").Count(&auditCnt)
+	if auditCnt == 0 {
+		t.Fatal("expected AuditLog entry with action=system.branding.update")
+	}
+
+	// 5. Verify enroll, heartbeat ACK, version, bootstrap-status, and install.ps1 all reflect new brand name
+	resp, raw = doJSON(t, http.MethodPost, ts.URL+"/api/v1/agent/enroll", nil, map[string]any{
+		"token":        "PCM-DEFAULT-ENROLL-2026",
+		"hardwareUuid": "HW-BRAND-002",
+		"hostname":     "BRAND-PC-02",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"智企电脑管家"`) {
+		t.Fatalf("enroll should return updated agentBrandName, got (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	_ = tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlFrame{
+		ID:     "hb-brand",
+		Type:   tunnel.FrameTypeRequest,
+		Action: tunnel.ActionHeartbeat,
+	})
+	select {
+	case got := <-hbAcks:
+		if got != "智企电脑管家" {
+			t.Fatalf("expected heartbeat ACK agentBrandName='智企电脑管家', got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for heartbeat ACK")
+	}
+
+	resp, ps1Raw := doJSON(t, http.MethodGet, ts.URL+"/api/v1/provision/install.ps1?token=PCM-DEFAULT-ENROLL-2026", nil, nil)
+	ps1 := string(ps1Raw)
+	if resp.StatusCode != 200 || !strings.Contains(ps1, "智企电脑管家") || !strings.Contains(ps1, "--brand-name") {
+		t.Fatalf("install.ps1 should include custom brand name and --brand-name flag:\n%s", ps1)
+	}
+
+	// 6. Empty string resets to default PCManager and broadcasts reset event
+	resp, raw = doJSON(t, http.MethodPut, ts.URL+"/api/v1/system/branding", adminHdr, map[string]string{
+		"agentBrandName": "   ",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"agentBrandName":"PCManager"`) {
+		t.Fatalf("reset branding failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	select {
+	case got := <-brandEvents:
+		if got != "PCManager" {
+			t.Fatalf("expected reset Smux update_branding='PCManager', got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for reset update_branding Smux event")
+	}
+}

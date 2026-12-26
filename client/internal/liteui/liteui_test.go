@@ -341,6 +341,19 @@ func TestUninstalledModeOneClickServiceInstall(t *testing.T) {
 	if !ctrl.snapshot().status.ServiceInstalled {
 		t.Fatal("安装后台服务后状态应实时刷新为 ServiceInstalled=true")
 	}
+
+	// 动态品牌名热切换后，LiteUI 快照与无头渲染同步更新不 panic
+	fb.mu.Lock()
+	fb.status.BrandName = "智维运维终端"
+	fb.mu.Unlock()
+	ctrl.RefreshSync()
+	if got := EffectiveBrandName(ctrl.snapshot().status.BrandName); got != "智维运维终端" {
+		t.Fatalf("LiteUI 未同步动态品牌名: %q", got)
+	}
+	tt.Frame()
+	if img := tt.Image(); img == nil || img.Bounds().Dx() != 950 || img.Bounds().Dy() != 550 {
+		t.Fatalf("动态品牌名热渲染尺寸异常: %v", img)
+	}
 }
 
 func TestZeroEmojiAndZeroPortableWordingAcrossLiteUISources(t *testing.T) {

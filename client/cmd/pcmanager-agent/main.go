@@ -26,6 +26,7 @@ var (
 	BuildTime              = ""
 	DefaultServerURL       = ""
 	DefaultEnrollmentToken = ""
+	DefaultBrandName       = ""
 	OtaPublicKey           = ""
 )
 
@@ -34,6 +35,7 @@ func buildDefaults() config.BuildDefaults {
 		Version:                Version,
 		DefaultServerURL:       DefaultServerURL,
 		DefaultEnrollmentToken: DefaultEnrollmentToken,
+		DefaultBrandName:       DefaultBrandName,
 		OtaPublicKey:           OtaPublicKey,
 	}
 }
@@ -51,6 +53,7 @@ func main() {
 		flagUpdateTgt   string
 		flagServerURL   string
 		flagToken       string
+		flagBrandName   string
 	)
 
 	flag.BoolVar(&flagService, "service", false, "以 Windows SCM 系统服务模式运行 (PCManagerService)")
@@ -64,6 +67,7 @@ func main() {
 	flag.StringVar(&flagUpdateTgt, "target", "", "配合 --apply-update 指定目标主程序路径")
 	flag.StringVar(&flagServerURL, "server-url", "", "覆盖或初始化服务端地址")
 	flag.StringVar(&flagToken, "token", "", "覆盖或初始化注册口令 EnrollmentToken")
+	flag.StringVar(&flagBrandName, "brand-name", "", "覆盖或初始化企业定制客户端显示名称（最长 32 字符）")
 	flag.Parse()
 
 	if flagHealthcheck {
@@ -85,7 +89,7 @@ func main() {
 	}
 
 	if flagInstall {
-		if err := servicehost.Install(flagServerURL, flagToken, buildDefaults()); err != nil {
+		if err := servicehost.Install(flagServerURL, flagToken, flagBrandName, buildDefaults()); err != nil {
 			fmt.Fprintf(os.Stderr, "安装失败: %v\n", err)
 			os.Exit(1)
 		}
@@ -105,7 +109,7 @@ func main() {
 	// 若被 Windows SCM 直接启动或显式传入 --service，则进入 Session 0 系统服务角色
 	if flagService || servicehost.IsWindowsServiceSession() {
 		configureLogFile(config.DefaultProgramDataPath())
-		store, err := openStoreWithOverrides(config.DefaultProgramDataPath(), flagServerURL, flagToken)
+		store, err := openStoreWithOverrides(config.DefaultProgramDataPath(), flagServerURL, flagToken, flagBrandName)
 		if err != nil {
 			logger.Error("main", "加载系统级配置失败: %v", err)
 			os.Exit(1)
@@ -120,7 +124,7 @@ func main() {
 	// 显式 --tray 或位于已安装目录且系统服务已注册时，进入桌面托盘角色
 	if flagTray || (!flagPortable && servicehost.IsRunningInstalled() && servicehost.IsServiceRegistered()) {
 		configureLogFile(config.DefaultProgramDataPath())
-		store, err := openStoreWithOverrides(config.DefaultProgramDataPath(), flagServerURL, flagToken)
+		store, err := openStoreWithOverrides(config.DefaultProgramDataPath(), flagServerURL, flagToken, flagBrandName)
 		if err != nil {
 			logger.Error("tray", "加载配置失败: %v", err)
 			os.Exit(1)
@@ -132,7 +136,7 @@ func main() {
 	// 默认直接双击（未安装服务态）：单进程独立运行并可随时点击「一键安装后台服务」注册系统守护
 	cfgPath := config.PortableConfigPath()
 	configureLogFile(cfgPath)
-	store, err := openStoreWithOverrides(cfgPath, flagServerURL, flagToken)
+	store, err := openStoreWithOverrides(cfgPath, flagServerURL, flagToken, flagBrandName)
 	if err != nil {
 		logger.Error("standalone", "加载本地运行配置失败: %v", err)
 		os.Exit(1)
@@ -154,18 +158,22 @@ func configureLogFile(cfgPath string) {
 	logger.Default().SetFilePath(logPath)
 }
 
-func openStoreWithOverrides(path, serverURL, token string) (*config.Store, error) {
+func openStoreWithOverrides(path, serverURL, token, brandName string) (*config.Store, error) {
 	store, err := config.OpenStore(path, buildDefaults())
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(serverURL) != "" || strings.TrimSpace(token) != "" {
+	cleanBrand := config.SanitizeBrandName(brandName)
+	if strings.TrimSpace(serverURL) != "" || strings.TrimSpace(token) != "" || cleanBrand != "" {
 		_, err = store.Update(func(c *config.AgentConfig) error {
 			if strings.TrimSpace(serverURL) != "" {
 				c.ServerURL = config.NormalizeServerURL(serverURL)
 			}
 			if strings.TrimSpace(token) != "" {
 				c.EnrollmentToken = strings.TrimSpace(token)
+			}
+			if cleanBrand != "" {
+				c.BrandName = cleanBrand
 			}
 			return nil
 		})

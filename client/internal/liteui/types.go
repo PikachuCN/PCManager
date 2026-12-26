@@ -39,6 +39,7 @@ const (
 
 // StatusSnapshot 聚合宽屏双栏主看板与 IT 运维工具所需的实时状态、硬件配置单与磁盘分区快照。
 type StatusSnapshot struct {
+	BrandName        string                  `json:"brandName,omitempty"`
 	ServiceInstalled bool                    `json:"serviceInstalled"`
 	ServiceRunning   bool                    `json:"serviceRunning"`
 	Online           bool                    `json:"online"`
@@ -120,6 +121,15 @@ func FormatGB(v float64) string {
 		return "--"
 	}
 	return fmt.Sprintf("%.1f GB", v)
+}
+
+// EffectiveBrandName 规范化界面展示的企业定制客户端名称（空值回退 "PCManager"）。
+func EffectiveBrandName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "PCManager"
+	}
+	return s
 }
 
 // NormalizeTheme 规范化主题名称为 dark 或 light。

@@ -47,9 +47,9 @@ type shellExecuteInfoW struct {
 // - 若当前已具备管理员权限，直接执行 Install 注册并启动 PCManagerService；
 // - 若当前为普通用户权限，通过 Win32 ShellExecuteExW("runas") 提权执行 `--install`，
 //   继承当前服务端地址与注册口令，并阻塞等待管理员安装进程完成。
-func InstallServiceElevated(serverURL, token string, defaults config.BuildDefaults) error {
+func InstallServiceElevated(serverURL, token, brandName string, defaults config.BuildDefaults) error {
 	if ops.IsAdministrator() {
-		return Install(serverURL, token, defaults)
+		return Install(serverURL, token, brandName, defaults)
 	}
 	exePath, err := os.Executable()
 	if err != nil {
@@ -63,6 +63,9 @@ func InstallServiceElevated(serverURL, token string, defaults config.BuildDefaul
 	}
 	if tok := strings.TrimSpace(token); tok != "" {
 		args = append(args, "--token", quoteWinArg(tok))
+	}
+	if b := config.SanitizeBrandName(brandName); b != "" {
+		args = append(args, "--brand-name", quoteWinArg(b))
 	}
 	paramStr := strings.Join(args, " ")
 

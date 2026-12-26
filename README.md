@@ -60,6 +60,7 @@
 客户端完全基于 `github.com/egoist/mygo` (`mygo/ui`) 原生 GPU 绘制，**零 SQLite/GORM、零 WebView2、零 Emoji**（启用 `-tags "mygo_nowebview,mygo_noinspector,mygo_nodownload"` 裁剪后 `amd64` 仅 **13.92 MB**、`arm64` 仅 **12.56 MB**），内嵌 16~256 多尺寸 PE `.rsrc` 品牌图标与 `PerMonitorV2` 高分屏清单：
 - **直观服务态与「一键安装后台服务」**：彻底摒弃易误解的旧称谓，统一展示 **「未安装服务」**（琥珀色）与 **「服务守护中」**（翠绿色）状态徽章；未安装服务时直接双击运行即可免密查看配置与使用运维工具，点击左侧底部 **「一键安装后台服务」** 即可通过 Win32 UAC 提权安装至 `%ProgramFiles%\PCManager`、继承当前服务器配置并启动开机保活服务；
 - **`950×550` 宽屏双栏硬件配置看板**：左侧 `192px` 导航栏 + 右侧双列宽屏主看板，首屏一眼看清 CPU、主板/整机型号与 BIOS、序列号 SN/硬件 UUID、独立/集成显卡 GPU、物理内存、全盘分区（C/D/E... 卷标、文件系统与低空间高亮）、系统版本/开机运行时长、网卡 MAC/内外网 IP 及微信归档摘要，支持 **「一键复制配置单」** 写入系统剪贴板；
+- **企业客户端品牌定制与全网热更新**：支持在管理后台 **「系统与权限 → 客户端品牌定制（`/system/branding`）」** 随时修改客户端软件名称并经 Smux `update_branding` 毫秒级广播全网在线电脑，无需重启或重新编译即可热刷新窗口标题、托盘提示、右键菜单与配置单标题（离线电脑重连/心跳自动同步，新装机脚本同步生效，底层系统服务名与 IPC 管道恒定不变）；
 - **PBKDF2 口令保护 IT 运维工具箱**（未安装服务时免口令直开，已安装系统服务态下受本地口令保护）：宽屏双列排布 **U 盘自包含完整备份与非破坏还原**、**C 盘桌面/文档/微信 3.x&4.x 目录安全迁移**、**Windows KMS 合规激活与 ANSI/GBK 精准解码**、**Win32 `iphlpapi` 免提权 ICMP 测速折线图** 与 **服务与连接配置/环形日志**。
 
 ![Go + MyGo 纯 GPU 950×550 宽屏硬件配置看板与 IT 运维工具箱实机图](docs/images/client-lite-ui.png)
@@ -201,8 +202,8 @@ chmod +x ./scripts/build-all.sh
 # 1. 交互式向导（自动记忆 ServerUrl/EnrollmentToken 至受 .gitignore 保护的 .client-build.local.json）
 .\scripts\build-client.ps1
 
-# 2. 命令行直接注入服务器地址与注册口令
-.\scripts\build-client.ps1 -ServerUrl "https://pcm.example.com" -EnrollmentToken "PCM-DEFAULT-ENROLL-2026"
+# 2. 命令行直接注入服务器地址、注册口令与可选定制软件名称
+.\scripts\build-client.ps1 -ServerUrl "https://pcm.example.com" -EnrollmentToken "PCM-DEFAULT-ENROLL-2026" -BrandName "星辰IT助手"
 
 # 3. 构建通用 OTA 空地址升级包（升级时 100% 保留办公电脑已绑定的服务器地址与密钥）
 .\scripts\build-client.ps1 -NonInteractive -ClearServerUrl
@@ -225,6 +226,7 @@ irm "https://pcm.example.com/api/v1/provision/install.ps1?token=PCM-DEFAULT-ENRO
 | :--- | :--- | :--- | :--- |
 | `PCM_HTTP_ADDR` | `server.httpAddr` | `:5000` | Web 控制台、API、Smux 隧道与远程桌面监听端口 |
 | `PCM_EXTERNAL_URL` | `server.externalUrl` | `http://localhost:5000` | 外部公开访问基地址（装机命令与下载链） |
+| `PCM_AGENT_BRAND_NAME` | `server.agentBrandName` | `PCManager` | 默认企业定制客户端软件名称（后台 `/system/branding` 随时热下发） |
 | `PCM_DATA_DIR` | `server.dataDir` | `./data` | 持久化数据目录 |
 | `PCM_DB_DRIVER` | `database.driver` | `sqlite` | 数据库方言：`sqlite` / `postgres` / `mysql` |
 | `PCM_DB_DSN` | `database.dsn` | `./data/pcmanager.db` | 数据库连接串 |

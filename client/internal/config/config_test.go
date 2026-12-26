@@ -118,3 +118,69 @@ func TestServerSwitchFiveFailureAutoRollback(t *testing.T) {
 		t.Fatalf("回退后未清空待验证状态: %+v", cfg)
 	}
 }
+
+func TestBrandNameSanitizePriorityAndOTAPreservation(t *testing.T) {
+	// 1. 控制字符清洗与 32 字符截断
+	if got := SanitizeBrandName("  \t星辰\r\n桌面管家\x00  "); got != "星辰桌面管家" {
+		t.Fatalf("控制字符清洗失败: %q", got)
+	}
+	longName := "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六"
+	if got := SanitizeBrandName(longName); len([]rune(got)) != MaxBrandNameRunes {
+		t.Fatalf("超长品牌名未截断至 %d 字符: got=%d (%q)", MaxBrandNameRunes, len([]rune(got)), got)
+	}
+
+	// 2. 优先级校验：AgentConfig.BrandName -> DefaultBrandName -> "PCManager"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.json")
+
+	stDefault, err := OpenStore(path, BuildDefaults{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stDefault.Get().EffectiveBrandName(); got != DefaultBrandNameFallback {
+		t.Fatalf("默认回退名应为 PCManager，实际 %q", got)
+	}
+
+	stCompiled, err := OpenStore(path, BuildDefaults{DefaultBrandName: "华盾终端管家"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stCompiled.Get().EffectiveBrandName(); got != "华盾终端管家" {
+		t.Fatalf("编译期 DefaultBrandName 未生效，实际 %q", got)
+	}
+
+	// 服务端下发新品牌名持久化后应覆盖编译期默认值
+	if _, err := stCompiled.Update(func(c *AgentConfig) error {
+		c.BrandName = "云帆IT助手"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stCompiled.Get().EffectiveBrandName(); got != "云帆IT助手" {
+		t.Fatalf("持久化 BrandName 未覆盖编译期默认值: %q", got)
+	}
+
+	// 3. 升级通用 OTA 空地址/空品牌名包时，保留本机已持久化的 BrandName
+	stOTA, err := OpenStore(path, BuildDefaults{DefaultBrandName: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stOTA.Get().EffectiveBrandName(); got != "云帆IT助手" {
+		t.Fatalf("通用包升级丢失了本地 BrandName: %q", got)
+	}
+
+	// 4. 服务端下发恢复默认 "PCManager" 时，应覆盖编译期自定义 DefaultBrandName
+	stReset, err := OpenStore(path, BuildDefaults{DefaultBrandName: "旧企业名"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stReset.Update(func(c *AgentConfig) error {
+		c.BrandName = DefaultBrandNameFallback
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stReset.Get().EffectiveBrandName(); got != DefaultBrandNameFallback {
+		t.Fatalf("下发恢复默认名未覆盖编译期默认名: %q", got)
+	}
+}

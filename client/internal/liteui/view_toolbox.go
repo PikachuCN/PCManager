@@ -299,7 +299,7 @@ func (c *Controller) renderBackupSection(ctx *ui.Context, snap viewSnapshot, p P
 					Children(func() {
 						ui.Text(ctx, "目标盘历史备份（非破坏还原默认跳过已存在文件）").FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
 						if len(snap.existingBackups) == 0 {
-							ui.Text(ctx, "当前路径未检测到 PCManager_Backup 历史副本").FontSize(11).TextColor(p.TextMuted)
+							ui.Text(ctx, "当前路径未检测到历史备份副本").FontSize(11).TextColor(p.TextMuted)
 							return
 						}
 						ui.Scroll(ctx).Grow(1).MinHeight(0).FillWidth().Gap(6).Children(func() {

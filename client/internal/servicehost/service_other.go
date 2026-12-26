@@ -19,8 +19,8 @@ func InstalledExePath() string                 { return "" }
 func IsRunningInstalled() bool                 { return false }
 func IsWindowsServiceSession() bool            { return false }
 func IsServiceRegistered() bool                { return false }
-func Install(string, string, config.BuildDefaults) error { return errors.New("windows only") }
-func InstallServiceElevated(string, string, config.BuildDefaults) error {
+func Install(string, string, string, config.BuildDefaults) error { return errors.New("windows only") }
+func InstallServiceElevated(string, string, string, config.BuildDefaults) error {
 	return errors.New("windows only")
 }
 func Uninstall() error                         { return errors.New("windows only") }

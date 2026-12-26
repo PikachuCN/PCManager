@@ -24,6 +24,7 @@ param(
     [string]$ClientArch = "amd64",
     [string]$AgentServerUrl,
     [string]$AgentEnrollmentToken,
+    [string]$AgentBrandName,
     [string]$OtaPublicKey
 )
 
@@ -163,6 +164,9 @@ if ($IncludeClient) {
     }
     if ($PSBoundParameters.ContainsKey("AgentEnrollmentToken")) {
         $clientArgs["EnrollmentToken"] = $AgentEnrollmentToken
+    }
+    if ($PSBoundParameters.ContainsKey("AgentBrandName")) {
+        $clientArgs["BrandName"] = $AgentBrandName
     }
     if ($PSBoundParameters.ContainsKey("OtaPublicKey")) {
         $clientArgs["OtaPublicKey"] = $OtaPublicKey

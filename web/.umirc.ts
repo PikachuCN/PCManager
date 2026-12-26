@@ -207,6 +207,12 @@ export default defineConfig({
           access: 'canManageRole',
         },
         {
+          name: '客户端品牌定制',
+          path: '/system/branding',
+          component: './System/Branding',
+          access: 'canManageBranding',
+        },
+        {
           name: '审计日志与备份',
           path: '/system/logs',
           component: './System/Logs',

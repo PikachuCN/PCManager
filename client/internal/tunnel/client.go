@@ -85,10 +85,11 @@ func (f *FlexID) UnmarshalJSON(b []byte) error {
 
 // EnrollResponse 对齐 POST /api/v1/agent/enroll 响应数据体。
 type EnrollResponse struct {
-	DeviceID     FlexID `json:"deviceId"`
-	DeviceSecret string `json:"deviceSecret"`
-	GroupName    string `json:"groupName,omitempty"`
-	AssetCode    string `json:"assetCode,omitempty"`
+	DeviceID       FlexID `json:"deviceId"`
+	DeviceSecret   string `json:"deviceSecret"`
+	GroupName      string `json:"groupName,omitempty"`
+	AssetCode      string `json:"assetCode,omitempty"`
+	AgentBrandName string `json:"agentBrandName,omitempty"`
 }
 
 // RPCHandler 处理服务端下发的 CONTROL_RPC 请求。
@@ -108,9 +109,10 @@ type ClientOptions struct {
 	ProfileProvider   func() sysinfo.HardwareProfile
 	HeartbeatProvider HeartbeatProvider
 	HeartbeatInterval time.Duration
-	OnRPC             RPCHandler
-	OnDesktopStream   DesktopStreamHandler
-	OnStateChanged    func(StatusSnapshot)
+	OnRPC              RPCHandler
+	OnDesktopStream    DesktopStreamHandler
+	OnStateChanged     func(StatusSnapshot)
+	OnBrandNameChanged func(brandName string)
 }
 
 // Client 负责一机一密注册、WebSocket+Smux v2 隧道保活、双向 RPC 与按需桌面流分发。
@@ -425,6 +427,7 @@ func (c *Client) connectAndServeOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		var brandUpdated string
 		updated, err := c.opts.Store.Update(func(ac *config.AgentConfig) error {
 			ac.DeviceID = string(enrolled.DeviceID)
 			ac.DeviceSecret = enrolled.DeviceSecret
@@ -434,6 +437,12 @@ func (c *Client) connectAndServeOnce(ctx context.Context) error {
 			if enrolled.GroupName != "" {
 				ac.GroupName = enrolled.GroupName
 			}
+			if cleaned := config.SanitizeBrandName(enrolled.AgentBrandName); cleaned != "" {
+				if cleaned != ac.EffectiveBrandName() || ac.BrandName != cleaned {
+					ac.BrandName = cleaned
+					brandUpdated = cleaned
+				}
+			}
 			return nil
 		})
 		if err != nil {
@@ -441,6 +450,12 @@ func (c *Client) connectAndServeOnce(ctx context.Context) error {
 		}
 		cfg = updated
 		logger.Info("tunnel", "设备一机一密注册成功: deviceId=%s", cfg.DeviceID)
+		if brandUpdated != "" {
+			logger.Info("tunnel", "注册响应同步企业定制名称: %s", brandUpdated)
+			if c.opts.OnBrandNameChanged != nil {
+				c.opts.OnBrandNameChanged(brandUpdated)
+			}
+		}
 	}
 
 	wsURL, err := BuildTunnelWSURL(cfg.ServerURL)
@@ -556,13 +571,58 @@ func (c *Client) connectAndServeOnce(ctx context.Context) error {
 	}
 }
 
+// SendHeartbeat 以 RPC request 形式上报心跳并解析服务端 ACK 中的动态品牌名等元数据。
+func (c *Client) SendHeartbeat(ctx context.Context, payload any) error {
+	hbCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	raw, err := c.CallServer(hbCtx, ActionHeartbeat, payload)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 0 {
+		var ack struct {
+			AgentBrandName string `json:"agentBrandName"`
+		}
+		if json.Unmarshal(raw, &ack) == nil && strings.TrimSpace(ack.AgentBrandName) != "" {
+			c.applyServerBrandName(ack.AgentBrandName)
+		}
+	}
+	return nil
+}
+
+func (c *Client) applyServerBrandName(raw string) {
+	if c.opts.Store == nil {
+		return
+	}
+	cleaned := config.SanitizeBrandName(raw)
+	if cleaned == "" {
+		return
+	}
+	cur := c.opts.Store.Get()
+	if cur.BrandName == cleaned && cur.EffectiveBrandName() == cleaned {
+		return
+	}
+	_, err := c.opts.Store.Update(func(ac *config.AgentConfig) error {
+		ac.BrandName = cleaned
+		return nil
+	})
+	if err != nil {
+		logger.Warn("tunnel", "保存服务端品牌名失败: %v", err)
+		return
+	}
+	logger.Info("tunnel", "已同步服务端定制品牌名: %s", cleaned)
+	if c.opts.OnBrandNameChanged != nil {
+		c.opts.OnBrandNameChanged(cleaned)
+	}
+}
+
 func (c *Client) heartbeatLoop(ctx context.Context) {
 	send := func() {
 		if c.opts.HeartbeatProvider == nil {
 			return
 		}
 		payload := c.opts.HeartbeatProvider()
-		_ = c.SendEvent(ActionHeartbeat, payload)
+		_ = c.SendHeartbeat(ctx, payload)
 	}
 	send()
 	ticker := time.NewTicker(c.opts.HeartbeatInterval)
@@ -656,6 +716,12 @@ func (c *Client) dispatchServerStream(ctx context.Context, stream *smux.Stream) 
 		defer stream.Close()
 		frame, err := ReadRPCFrame(stream)
 		if err != nil {
+			return
+		}
+		if frame.Type == "event" {
+			if c.opts.OnRPC != nil {
+				_, _ = c.opts.OnRPC(ctx, frame.Action, frame.Payload)
+			}
 			return
 		}
 		resp := &RPCFrame{

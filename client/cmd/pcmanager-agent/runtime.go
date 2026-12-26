@@ -50,7 +50,7 @@ func runServiceRole(store *config.Store) error {
 				return buildStatusSnapshot(store, tunClient, sampler, profile, true, true, nil), nil
 			case ipc.ActionSyncNow:
 				if tunClient != nil {
-					_ = tunClient.SendEvent(tunnel.ActionHeartbeat, buildHeartbeatPayload(profile, sampler, store.Get()))
+					_ = tunClient.SendHeartbeat(ctx, buildHeartbeatPayload(profile, sampler, store.Get()))
 				}
 				return map[string]any{"message": "系统服务已立即推送心跳与硬件指标"}, nil
 			case ipc.ActionCheckUpdate:
@@ -113,6 +113,19 @@ func runServiceRole(store *config.Store) error {
 		exePath, _ := os.Executable()
 		go servicehost.WatchDesktopTray(ctx, ipcSrv, exePath)
 
+		notifyTrayBrand := func(brand string) {
+			if ipcSrv == nil || strings.TrimSpace(brand) == "" {
+				return
+			}
+			go func() {
+				bCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				defer cancel()
+				_, _ = ipcSrv.CallTray(bCtx, ipc.ActionUpdateBranding, map[string]string{
+					"agentBrandName": brand,
+				})
+			}()
+		}
+
 		tunClient = tunnel.NewClient(tunnel.ClientOptions{
 			Store:         store,
 			ClientVersion: Version,
@@ -123,8 +136,9 @@ func runServiceRole(store *config.Store) error {
 			HeartbeatProvider: func() any {
 				return buildHeartbeatPayload(profile, sampler, store.Get())
 			},
+			OnBrandNameChanged: notifyTrayBrand,
 			OnRPC: func(rctx context.Context, action string, payload json.RawMessage) (any, error) {
-				return handleTunnelRPC(rctx, action, payload, store, httpClient, tunClient, ipcSrv, false, nil)
+				return handleTunnelRPC(rctx, action, payload, store, httpClient, tunClient, ipcSrv, false, nil, notifyTrayBrand)
 			},
 			OnDesktopStream: func(dctx context.Context, stream io.ReadWriteCloser) {
 				cfg := store.Get()
@@ -162,7 +176,31 @@ func runTrayRole(store *config.Store, startMinimized bool) {
 	defer cancel()
 
 	wxSummary := &wxArchiveTracker{}
+	var liteCtrl *liteui.Controller
 	ipcClient := ipc.NewClient(ipc.PipeName, func(action string, payload json.RawMessage) (any, error) {
+		if action == ipc.ActionUpdateBranding {
+			var req struct {
+				AgentBrandName string `json:"agentBrandName"`
+			}
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+			brand := config.SanitizeBrandName(req.AgentBrandName)
+			if brand == "" {
+				brand = config.DefaultBrandNameFallback
+			}
+			_, _ = store.Update(func(c *config.AgentConfig) error {
+				c.BrandName = brand
+				return nil
+			})
+			if trayCtrl != nil {
+				trayCtrl.SetBrandName(brand)
+			}
+			if liteCtrl != nil {
+				liteCtrl.RefreshAsync()
+			}
+			return map[string]any{"ok": true, "agentBrandName": brand}, nil
+		}
 		return handleDesktopLocalAction(ctx, store, action, payload, wxSummary)
 	})
 	go ipcClient.RunAutoReconnect(ctx)
@@ -176,11 +214,12 @@ func runTrayRole(store *config.Store, startMinimized bool) {
 		httpClient:       &http.Client{Timeout: 15 * time.Second},
 		wxTracker:        wxSummary,
 	}
-	liteCtrl := liteui.NewController(backend)
+	liteCtrl = liteui.NewController(backend)
 
+	initBrand := store.Get().EffectiveBrandName()
 	trayCtrl = tray.NewController(tray.Config{
-		AppName:          "PCManager",
-		WindowTitle:      "PCManager 企业电脑运维客户端",
+		AppName:          initBrand,
+		WindowTitle:      tray.FormatWindowTitle(initBrand),
 		WindowWidth:      tray.DefaultWindowWidth,
 		WindowHeight:     tray.DefaultWindowHeight,
 		MinWidth:         tray.DefaultMinWidth,
@@ -195,6 +234,7 @@ func runTrayRole(store *config.Store, startMinimized bool) {
 				Online:           st.Online,
 				Connecting:       st.Connecting,
 				ServiceInstalled: st.ServiceInstalled,
+				BrandName:        st.BrandName,
 				Hostname:         st.Hostname,
 				AssetCode:        st.MCMSAssetCode,
 				Version:          Version,
@@ -268,6 +308,16 @@ func runStandaloneRole(store *config.Store, startMinimized bool) {
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 	wxSummary := &wxArchiveTracker{}
 
+	var liteCtrl *liteui.Controller
+	applyBrandHot := func(brand string) {
+		if trayCtrl != nil {
+			trayCtrl.SetBrandName(brand)
+		}
+		if liteCtrl != nil {
+			liteCtrl.RefreshAsync()
+		}
+	}
+
 	var tunClient *tunnel.Client
 	tunClient = tunnel.NewClient(tunnel.ClientOptions{
 		Store:         store,
@@ -279,8 +329,9 @@ func runStandaloneRole(store *config.Store, startMinimized bool) {
 		HeartbeatProvider: func() any {
 			return buildHeartbeatPayload(profile, sampler, store.Get())
 		},
+		OnBrandNameChanged: applyBrandHot,
 		OnRPC: func(rctx context.Context, action string, payload json.RawMessage) (any, error) {
-			return handleTunnelRPC(rctx, action, payload, store, httpClient, tunClient, nil, true, wxSummary)
+			return handleTunnelRPC(rctx, action, payload, store, httpClient, tunClient, nil, true, wxSummary, applyBrandHot)
 		},
 		OnDesktopStream: func(dctx context.Context, stream io.ReadWriteCloser) {
 			cfg := store.Get()
@@ -306,11 +357,12 @@ func runStandaloneRole(store *config.Store, startMinimized bool) {
 		httpClient:       httpClient,
 		wxTracker:        wxSummary,
 	}
-	liteCtrl := liteui.NewController(backend)
+	liteCtrl = liteui.NewController(backend)
 
+	initBrand := store.Get().EffectiveBrandName()
 	trayCtrl = tray.NewController(tray.Config{
-		AppName:          "PCManager",
-		WindowTitle:      "PCManager 企业电脑运维客户端",
+		AppName:          initBrand,
+		WindowTitle:      tray.FormatWindowTitle(initBrand),
 		WindowWidth:      tray.DefaultWindowWidth,
 		WindowHeight:     tray.DefaultWindowHeight,
 		MinWidth:         tray.DefaultMinWidth,
@@ -325,6 +377,7 @@ func runStandaloneRole(store *config.Store, startMinimized bool) {
 				Online:           st.Online,
 				Connecting:       st.Connecting,
 				ServiceInstalled: st.ServiceInstalled,
+				BrandName:        st.BrandName,
 				Hostname:         st.Hostname,
 				AssetCode:        st.MCMSAssetCode,
 				Version:          Version,
@@ -383,25 +436,34 @@ func runStandaloneRole(store *config.Store, startMinimized bool) {
 
 func startUIStatusTicker(ctx context.Context, liteCtrl *liteui.Controller, trayCtrl *tray.Controller, backend *agentUIBackend) {
 	go func() {
-		ticker := time.NewTicker(3 * time.Second)
+		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
+		var lastTrayState tray.State
+		var hasLast bool
+		tickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				tickCount++
 				st := backend.GetStatus()
-				if trayCtrl != nil {
-					trayCtrl.RefreshState(tray.State{
-						Online:           st.Online,
-						Connecting:       st.Connecting,
-						ServiceInstalled: st.ServiceInstalled,
-						Hostname:         st.Hostname,
-						AssetCode:        st.MCMSAssetCode,
-						Version:          Version,
-					})
+				nextTray := tray.State{
+					Online:           st.Online,
+					Connecting:       st.Connecting,
+					ServiceInstalled: st.ServiceInstalled,
+					BrandName:        st.BrandName,
+					Hostname:         st.Hostname,
+					AssetCode:        st.MCMSAssetCode,
+					Version:          Version,
 				}
-				if liteCtrl != nil && liteCtrl.HasBoundWindow() {
+				stateChanged := !hasLast || nextTray != lastTrayState
+				if trayCtrl != nil && stateChanged {
+					lastTrayState = nextTray
+					hasLast = true
+					trayCtrl.RefreshState(nextTray)
+				}
+				if liteCtrl != nil && liteCtrl.HasBoundWindow() && (stateChanged || tickCount%3 == 0) {
 					liteCtrl.RefreshAsync()
 				}
 			}
@@ -459,6 +521,7 @@ func handleTunnelRPC(
 	ipcSrv *ipc.Server,
 	portable bool,
 	wxTracker *wxArchiveTracker,
+	onBrandUpdated func(brandName string),
 ) (any, error) {
 	switch action {
 	case tunnel.ActionHeartbeat:
@@ -620,6 +683,37 @@ func handleTunnelRPC(
 			tunClient.TriggerReconnect()
 		}
 		return map[string]any{"ok": true}, nil
+
+	case tunnel.ActionUpdateBranding:
+		var req struct {
+			AgentBrandName string `json:"agentBrandName"`
+			BrandName      string `json:"brandName"`
+		}
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+		}
+		rawName := strings.TrimSpace(req.AgentBrandName)
+		if rawName == "" {
+			rawName = strings.TrimSpace(req.BrandName)
+		}
+		cleaned := config.SanitizeBrandName(rawName)
+		if cleaned == "" {
+			cleaned = config.DefaultBrandNameFallback
+		}
+		_, err := store.Update(func(c *config.AgentConfig) error {
+			c.BrandName = cleaned
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		logger.Info("branding", "收到服务端品牌定制下发，已热更新客户端名称: %s", cleaned)
+		if onBrandUpdated != nil {
+			onBrandUpdated(cleaned)
+		}
+		return map[string]any{"agentBrandName": cleaned, "applied": true}, nil
 
 	case tunnel.ActionSetControlBanner:
 		if !portable && ipcSrv != nil {
@@ -924,6 +1018,7 @@ func buildStatusSnapshot(
 		tStatus = tunClient.Status()
 	}
 	return liteui.StatusSnapshot{
+		BrandName:        cfg.EffectiveBrandName(),
 		ServiceInstalled: serviceInstalled,
 		ServiceRunning:   serviceRunning,
 		Online:           tStatus.State == tunnel.StateOnline,
@@ -1040,6 +1135,9 @@ func (b *agentUIBackend) GetStatus() liteui.StatusSnapshot {
 			var snap liteui.StatusSnapshot
 			if json.Unmarshal(raw, &snap) == nil {
 				snap.ServiceInstalled = true
+				if strings.TrimSpace(snap.BrandName) == "" {
+					snap.BrandName = b.store.Get().EffectiveBrandName()
+				}
 				if snap.Profile.HardwareUUID == "" {
 					snap.Profile = b.profile
 				}
@@ -1075,13 +1173,14 @@ func (b *agentUIBackend) CopyDiagnosticSummary() error {
 		st.ServerURL,
 		st.Version,
 		st.ServiceInstalled,
+		st.BrandName,
 	)
 	return sysinfo.WriteClipboardText(summary)
 }
 
 func (b *agentUIBackend) InstallBackgroundService(_ context.Context) error {
 	cfg := b.store.Get()
-	if err := servicehost.InstallServiceElevated(cfg.ServerURL, cfg.EnrollmentToken, buildDefaults()); err != nil {
+	if err := servicehost.InstallServiceElevated(cfg.ServerURL, cfg.EnrollmentToken, cfg.BrandName, buildDefaults()); err != nil {
 		return err
 	}
 	b.mu.Lock()
@@ -1093,6 +1192,7 @@ func (b *agentUIBackend) InstallBackgroundService(_ context.Context) error {
 			Online:           st.Online,
 			Connecting:       st.Connecting,
 			ServiceInstalled: st.ServiceInstalled,
+			BrandName:        st.BrandName,
 			Hostname:         st.Hostname,
 			AssetCode:        st.MCMSAssetCode,
 			Version:          Version,
@@ -1114,7 +1214,7 @@ func (b *agentUIBackend) SyncNow(ctx context.Context) (string, error) {
 		return out.Message, nil
 	}
 	if b.tunClient != nil {
-		if err := b.tunClient.SendEvent(tunnel.ActionHeartbeat, buildHeartbeatPayload(b.profile, b.sampler, b.store.Get())); err != nil {
+		if err := b.tunClient.SendHeartbeat(ctx, buildHeartbeatPayload(b.profile, b.sampler, b.store.Get())); err != nil {
 			return "", err
 		}
 		return "已立即发送状态与硬件心跳", nil

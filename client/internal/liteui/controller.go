@@ -405,7 +405,7 @@ func (c *Controller) triggerInstallService() {
 			return
 		}
 		c.RefreshSync()
-		c.ShowToast(ToastSuccess, "PCManagerService 后台服务已安装并启动守护")
+		c.ShowToast(ToastSuccess, "后台守护服务已安装并启动运行")
 	})
 }
 

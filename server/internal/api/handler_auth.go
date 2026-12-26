@@ -28,6 +28,7 @@ func (s *Server) handleBootstrapStatus(c *gin.Context) {
 		"defaultUsername":         "",
 		"defaultPasswordHint":     "",
 		"latestClientDownloadUrl": latestURL,
+		"agentBrandName":          s.getAgentBrandName(),
 	}
 	if needsChange {
 		data["defaultUsername"] = "admin"

@@ -195,6 +195,7 @@ jobs:
           BUILD_TIME: ${{ needs.build-server.outputs.build_time }}
           AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL || '' }}
           AGENT_ENROLLMENT_TOKEN: ${{ vars.AGENT_ENROLLMENT_TOKEN || '' }}
+          AGENT_BRAND_NAME: ${{ vars.AGENT_BRAND_NAME || '' }}
           OTA_PUBLIC_KEY: ${{ vars.OTA_PUBLIC_KEY || '' }}
           OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
         run: |
@@ -253,6 +254,10 @@ jobs:
               " -X main.DefaultServerURL=$env:AGENT_SERVER_URL" +
               " -X main.DefaultEnrollmentToken=$env:AGENT_ENROLLMENT_TOKEN" +
               " -X main.OtaPublicKey=$pubKey"
+            $safeBrand = ($env:AGENT_BRAND_NAME -replace "[\x00-\x1F\x7F']", "").Trim()
+            if (-not [string]::IsNullOrWhiteSpace($safeBrand)) {
+              $ldflags += " -X 'main.DefaultBrandName=$safeBrand'"
+            }
 
             foreach ($arch in @("amd64", "arm64")) {
               $env:GOOS = "windows"

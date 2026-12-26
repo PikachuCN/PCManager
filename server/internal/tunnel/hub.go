@@ -175,6 +175,27 @@ func (h *Hub) SendEvent(deviceID uint, action string, payload any) error {
 	return sess.SendEvent(action, payload)
 }
 
+// BroadcastEvent pushes a one-way Control RPC event to every online agent session
+// and returns the number of sessions that accepted the event frame.
+func (h *Hub) BroadcastEvent(action string, payload any) int {
+	h.mu.RLock()
+	sessions := make([]*AgentSession, 0, len(h.byID))
+	for _, s := range h.byID {
+		if !s.IsClosed() {
+			sessions = append(sessions, s)
+		}
+	}
+	h.mu.RUnlock()
+
+	pushed := 0
+	for _, s := range sessions {
+		if err := s.SendEvent(action, payload); err == nil {
+			pushed++
+		}
+	}
+	return pushed
+}
+
 // CloseAll shuts down all active device tunnels cleanly.
 func (h *Hub) CloseAll() {
 	h.mu.RLock()

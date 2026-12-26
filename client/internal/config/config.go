@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 const (
@@ -15,6 +16,10 @@ const (
 	MaxServerHandshakeFailures = 5
 	// DefaultBackupRetention 备份默认保留份数（保留最新 1 份，自动清理更旧副本）。
 	DefaultBackupRetention = 1
+	// DefaultBrandNameFallback 未配置定制名称时的默认客户端显示名。
+	DefaultBrandNameFallback = "PCManager"
+	// MaxBrandNameRunes 企业定制客户端名称最大字符数（Unicode 字符计数）。
+	MaxBrandNameRunes = 32
 )
 
 // BuildDefaults 保存通过 -ldflags 注入的编译期默认值。
@@ -22,6 +27,7 @@ type BuildDefaults struct {
 	Version                string
 	DefaultServerURL       string
 	DefaultEnrollmentToken string
+	DefaultBrandName       string
 	OtaPublicKey           string
 }
 
@@ -44,11 +50,15 @@ type AgentConfig struct {
 	PasswordHash string `json:"passwordHash,omitempty"`
 
 	// 界面与资产元数据
+	BrandName          string `json:"brandName,omitempty"`
 	Theme              string `json:"theme,omitempty"`
 	MCMSAssetCode      string `json:"mcmsAssetCode,omitempty"`
 	GroupName          string `json:"groupName,omitempty"`
 	ForceControlBanner bool   `json:"forceControlBanner,omitempty"`
 	OtaPublicKey       string `json:"otaPublicKey,omitempty"`
+
+	// 编译期注入的默认品牌名回退值（仅内存保留，不覆盖本地已持久化 BrandName）
+	defaultBrandName string
 
 	// 本地运维工具记忆参数
 	BackupDestination    string            `json:"backupDestination,omitempty"`
@@ -78,6 +88,8 @@ func (c *AgentConfig) Normalize() {
 	c.DeviceID = strings.TrimSpace(c.DeviceID)
 	c.DeviceSecret = strings.TrimSpace(c.DeviceSecret)
 	c.OtaPublicKey = strings.TrimSpace(c.OtaPublicKey)
+	c.BrandName = SanitizeBrandName(c.BrandName)
+	c.defaultBrandName = SanitizeBrandName(c.defaultBrandName)
 	if c.Theme != "light" {
 		c.Theme = "dark"
 	}
@@ -99,9 +111,45 @@ func NormalizeServerURL(raw string) string {
 	return s
 }
 
+// SanitizeBrandName 清除控制字符与换行、裁剪首尾空白并截断至 32 个 Unicode 字符。
+func SanitizeBrandName(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(b.String())
+	runes := []rune(cleaned)
+	if len(runes) > MaxBrandNameRunes {
+		cleaned = strings.TrimSpace(string(runes[:MaxBrandNameRunes]))
+	}
+	return cleaned
+}
+
+// EffectiveBrandName 返回当前生效的客户端显示名称。
+// 优先级：本地持久化/服务端下发 AgentConfig.BrandName -> 编译期 DefaultBrandName -> "PCManager"。
+func (c AgentConfig) EffectiveBrandName() string {
+	if v := SanitizeBrandName(c.BrandName); v != "" {
+		return v
+	}
+	if v := SanitizeBrandName(c.defaultBrandName); v != "" {
+		return v
+	}
+	return DefaultBrandNameFallback
+}
+
 // MergeBuildDefaults 将编译期注入的默认值合并到已加载配置中。
-// 核心防失联不变量：升级通用空地址包时，绝不覆盖本机已绑定的 ServerURL / DeviceID / DeviceSecret。
+// 核心防失联不变量：升级通用空地址包时，绝不覆盖本机已绑定的 ServerURL / DeviceID / DeviceSecret / BrandName。
 func (c *AgentConfig) MergeBuildDefaults(defaults BuildDefaults) {
+	if d := SanitizeBrandName(defaults.DefaultBrandName); d != "" {
+		c.defaultBrandName = d
+	}
 	c.Normalize()
 	if c.ServerURL == "" && strings.TrimSpace(defaults.DefaultServerURL) != "" {
 		c.ServerURL = NormalizeServerURL(defaults.DefaultServerURL)

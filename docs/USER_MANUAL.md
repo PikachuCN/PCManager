@@ -15,7 +15,7 @@
 5. [16:10 仿真 PC「设备墙」与实时远程桌面协助](#5-1610-仿真-pc设备墙与实时远程桌面协助)
 6. [微信数字资产管理、撞单分析与 CRM 对接](#6-微信数字资产管理撞单分析与-crm-对接)
 7. [GitHub 全自动 OTA 升级、Ed25519 验签与熔断管理](#7-github-全自动-ota-升级ed25519-验签与熔断管理)
-8. [RBAC 权限隔离、MCMS V5 对账与数据库备份](#8-rbac-权限隔离mcms-v5-对账与数据库备份)
+8. [RBAC 权限隔离、客户端品牌定制、MCMS V5 对账与数据库备份](#8-rbac-权限隔离客户端品牌定制mcms-v5-对账与数据库备份)
 9. [全量配置参数参考字典](#9-全量配置参数参考字典)
 10. [常见问题与排障指南（FAQ）](#10-常见问题与排障指南faq)
 
@@ -77,8 +77,8 @@ PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`
 # 1. 交互式向导：自动记忆常用服务器地址与口令至 .client-build.local.json（已受 .gitignore 保护）
 .\scripts\build-client.ps1
 
-# 2. 传参直接注入内置服务器地址与注册口令
-.\scripts\build-client.ps1 -ServerUrl "https://pcm.example.com" -EnrollmentToken "PCM-DEFAULT-ENROLL-2026"
+# 2. 传参直接注入内置服务器地址、注册口令与可选定制软件名称
+.\scripts\build-client.ps1 -ServerUrl "https://pcm.example.com" -EnrollmentToken "PCM-DEFAULT-ENROLL-2026" -BrandName "星辰IT助手"
 
 # 3. 构建与 GitHub Release 一致的「空地址通用 OTA 升级包」（不覆盖本地记忆）
 .\scripts\build-client.ps1 -NonInteractive -ClearServerUrl
@@ -203,11 +203,15 @@ go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldfl
 
 ---
 
-## 8. RBAC 权限隔离、MCMS V5 对账与数据库备份
+## 8. RBAC 权限隔离、客户端品牌定制、MCMS V5 对账与数据库备份
 
 1. **多角色与部门 `DataScope` 行级隔离**：进入 **系统与权限管理（`/system/roles`）**，可基于 29 项细粒度权限码灵活装配角色，并将角色数据范围限定为「全部设备」或「指定部门分组」（例如区域销售总监仅可查看本部门电脑的微信撞单情况，跨组访问自动返回 `403 Forbidden`）。
-2. **MCMS V5 固定资产对账**：进入 **资产与开放平台 → MCMS V5 对接（`/integration/mcms`）** 配置 MCMS 服务地址与 `ak_`/`sk_` 即可自动按 `pc-mgmt` / `SN` / `Hostname` 关联 `ZC-xxxx` 资产编号与保管人；MCMS 侧三步开启接口代码详见 [`docs/MCMS_V5_INTEGRATION.md`](MCMS_V5_INTEGRATION.md)。
-3. **在线热备份与审计日志**：在 **系统管理 → 审计与备份（`/system/logs`）** 随时按用户名与操作类型筛选查阅全部管理审计留痕，并一键生成下载数据库热备份。
+2. **企业客户端品牌定制与全网实时下发（`/system/branding`）**：
+   - 进入 **系统与权限 → 客户端品牌定制（`/system/branding`）**，管理员可自由定制 Windows 客户端面向员工展示的软件名称（最长 32 字符，如 `星辰IT运维助手`，留空或一键恢复默认 `PCManager`），右侧同步提供 `950×550` 窗口标题栏、系统托盘悬浮气泡与右键菜单的实时可视化预览；
+   - 点击 **「保存并立即下发全网客户端」** 后，服务端即刻通过 `PC-Tunnel` Smux 隧道向全部在线电脑广播 `update_branding` 事件，客户端无需重启即可在 1 秒内热更新窗口标题、托盘提示、右键菜单与「一键复制配置单」标题；离线电脑在下次重连或心跳时自动同步，新机一键装机脚本（`install.ps1`）亦自动附带 `--brand-name` 参数；
+   - **稳定性保证**：动态改名仅变更面向用户的软件展示名称，底层 Windows SCM 服务名（`PCManagerService`）、安装目录、单实例互斥量与命名管道路径（`\\.\pipe\PCManagerAgentIPC`）始终固定不变，绝不影响双角色保活与防失联 OTA 升级。
+3. **MCMS V5 固定资产对账**：进入 **资产与开放平台 → MCMS V5 对接（`/integration/mcms`）** 配置 MCMS 服务地址与 `ak_`/`sk_` 即可自动按 `pc-mgmt` / `SN` / `Hostname` 关联 `ZC-xxxx` 资产编号与保管人；MCMS 侧三步开启接口代码详见 [`docs/MCMS_V5_INTEGRATION.md`](MCMS_V5_INTEGRATION.md)。
+4. **在线热备份与审计日志**：在 **系统管理 → 审计与备份（`/system/logs`）** 随时按用户名与操作类型筛选查阅全部管理审计留痕，并一键生成下载数据库热备份。
 
 ![MCMS V5 固定资产台账双向对账中心](images/ui-mcms-integration.png)
 
@@ -224,6 +228,7 @@ go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldfl
 | `PCM_CONFIG` | CLI `-config` | `""` | 指定 YAML 配置文件路径 |
 | `PCM_HTTP_ADDR` | `server.httpAddr` | `:5000` | HTTP / WebSocket 主监听地址 |
 | `PCM_EXTERNAL_URL` | `server.externalUrl` | `http://localhost:5000` | 对外访问基地址（装机脚本与下载链） |
+| `PCM_AGENT_BRAND_NAME` | `server.agentBrandName` | `PCManager` | 默认企业定制客户端软件名称（后台 `/system/branding` 实时修改优先级更高） |
 | `PCM_GIN_MODE` | `server.ginMode` | `release` | Gin 模式：`release` / `debug` / `test` |
 | `PCM_DATA_DIR` | `server.dataDir` | `./data` | 持久化数据目录 |
 | `PCM_DB_DRIVER` | `database.driver` | `sqlite` | 数据库驱动：`sqlite` / `postgres` / `mysql` |
@@ -254,6 +259,7 @@ go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldfl
 | `main.BuildTime` | 自动生成 UTC | — | 构建时间戳 |
 | `main.DefaultServerURL` | `-ServerUrl` / `-ClearServerUrl` | `serverUrl` | 首次启动默认服务器地址（通用 OTA 包留空） |
 | `main.DefaultEnrollmentToken` | `-EnrollmentToken` | `enrollmentToken` | 首次自动注册口令（通用 OTA 包留空） |
+| `main.DefaultBrandName` | `-BrandName` / `-ClearBrandName` | `brandName` | 可选编译期固化默认客户端软件名称（通用包留空，默认随服务端实时下发同步） |
 | `main.OtaPublicKey` | `-OtaPublicKey` | `otaPublicKey` | 内置 Ed25519 验签公钥（Base64） |
 
 ### 9.3 GitHub Actions 自动发版 Secrets 与 Variables 清单
@@ -264,6 +270,7 @@ go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldfl
 | **Variable** | `OTA_PUBLIC_KEY` | 推荐 | 对应的 32 字节 Ed25519 公钥 Base64（留空时流水线自动从私钥派生注入客户端） |
 | **Variable** | `AGENT_SERVER_URL` | 否 | 留空即发通用 OTA 包；仅供私有定制仓库内置固定服务器地址时填写 |
 | **Variable** | `AGENT_ENROLLMENT_TOKEN` | 否 | 同上，仅私有定制仓库内置默认注册口令时填写 |
+| **Variable** | `AGENT_BRAND_NAME` | 否 | 可选固化默认客户端软件名称（留空则默认 `PCManager` 并由后台 `/system/branding` 动态下发） |
 
 ---
 

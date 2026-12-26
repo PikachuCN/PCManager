@@ -376,6 +376,8 @@ func (s *Server) Router() *gin.Engine {
 		// System & RBAC Management
 		authed.GET("/permissions", s.handleListPermissions)
 		authed.GET("/system/server-info", s.RequirePerm("system:backup:manage", "dashboard:view"), s.handleServerInfo)
+		authed.GET("/system/branding", s.handleGetSystemBranding)
+		authed.PUT("/system/branding", s.RequirePerm("system:user:manage", "system:role:manage", "system:backup:manage"), s.handleUpdateSystemBranding)
 
 		users := authed.Group("/users")
 		users.Use(s.RequirePerm("system:user:manage"))

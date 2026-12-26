@@ -79,7 +79,7 @@ func IsServiceRegistered() bool {
 
 // Install 将当前客户端安装到 %ProgramFiles%\PCManager\pcmanager-agent.exe，
 // 保留或初始化 %ProgramData%\PCManager\agent.json，注册自动恢复系统服务并写入 HKLM Run 托盘自启。
-func Install(serverURL, token string, defaults config.BuildDefaults) error {
+func Install(serverURL, token, brandName string, defaults config.BuildDefaults) error {
 	srcExe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("获取当前程序路径失败: %w", err)
@@ -89,18 +89,22 @@ func Install(serverURL, token string, defaults config.BuildDefaults) error {
 		return fmt.Errorf("创建安装目录失败: %w", err)
 	}
 
-	// 初始化或保留本机配置（绝不因升级空地址通用包而丢失原服务器地址）
+	// 初始化或保留本机配置（绝不因升级空地址通用包而丢失原服务器地址与定制品牌名）
 	store, err := config.OpenStore(config.DefaultProgramDataPath(), defaults)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(serverURL) != "" || strings.TrimSpace(token) != "" {
+	cleanBrand := config.SanitizeBrandName(brandName)
+	if strings.TrimSpace(serverURL) != "" || strings.TrimSpace(token) != "" || cleanBrand != "" {
 		if _, err := store.Update(func(c *config.AgentConfig) error {
 			if strings.TrimSpace(serverURL) != "" {
 				c.ServerURL = config.NormalizeServerURL(serverURL)
 			}
 			if strings.TrimSpace(token) != "" {
 				c.EnrollmentToken = strings.TrimSpace(token)
+			}
+			if cleanBrand != "" {
+				c.BrandName = cleanBrand
 			}
 			return nil
 		}); err != nil {

@@ -8,6 +8,15 @@ export function getServerInfo() {
   return apiGet<API.ServerInfo>('/api/v1/system/server-info', undefined, { silent: true });
 }
 
+// ===== 客户端品牌定制 (/api/v1/system/branding) =====
+export function getSystemBranding() {
+  return apiGet<API.SystemBranding>('/api/v1/system/branding');
+}
+
+export function updateSystemBranding(data: { agentBrandName: string }) {
+  return apiPut<API.UpdateBrandingResult>('/api/v1/system/branding', data);
+}
+
 // ===== 用户管理 (/api/v1/users) =====
 export function listUsers(params?: Record<string, any>) {
   return apiGet<API.PageData<API.CurrentUser> | API.CurrentUser[]>('/api/v1/users', params);

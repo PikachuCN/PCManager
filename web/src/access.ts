@@ -95,5 +95,6 @@ export default function access(initialState: { currentUser?: API.CurrentUser } |
     canViewSystemAudit: can('system:audit:view'),
     canManageBackup: can('system:backup:manage'),
     canViewSystemLogs: canAny('system:audit:view', 'system:backup:manage'),
+    canManageBranding: canAny('system:user:manage', 'system:role:manage', 'system:backup:manage'),
   };
 }

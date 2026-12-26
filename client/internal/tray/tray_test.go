@@ -17,6 +17,7 @@ type fakeWin struct {
 	destroyed bool
 	shown     int
 	invalid   int
+	title     string
 }
 
 func (w *fakeWin) IsDestroyed() bool                      { return w.destroyed }
@@ -26,16 +27,18 @@ func (w *fakeWin) Show()                                  { w.shown++ }
 func (w *fakeWin) Focus()                                 {}
 func (w *fakeWin) Destroy()                               { w.destroyed = true }
 func (w *fakeWin) Invalidate()                            { w.invalid++ }
+func (w *fakeWin) SetTitle(title string)                  { w.title = title }
 func (w *fakeWin) SetVibrancy(mygo.Vibrancy)              {}
 func (w *fakeWin) SetWindowButtonsTheme(mygo.ThemeSource) {}
 
 type fakeTray struct {
 	tip       string
+	menuCount int
 	destroyed bool
 }
 
 func (f *fakeTray) SetToolTip(t string) { f.tip = t }
-func (f *fakeTray) SetMenu(*mygo.Menu)  {}
+func (f *fakeTray) SetMenu(*mygo.Menu)  { f.menuCount++ }
 func (f *fakeTray) Destroy()            { f.destroyed = true }
 
 func TestTrayMenuIconTooltipAndDestroyReleasesMemoryCallbacks(t *testing.T) {
@@ -48,8 +51,11 @@ func TestTrayMenuIconTooltipAndDestroyReleasesMemoryCallbacks(t *testing.T) {
 		}
 	}
 
-	// 2. 托盘菜单零 Emoji、零“便携”表述：服务守护中无安装/退出项；未安装服务包含「一键安装后台服务」与「退出客户端」
-	svcMenu := BuildMenuSpec(State{Online: true, ServiceInstalled: true})
+	// 2. 托盘菜单零 Emoji、零“便携”表述，且首项动态渲染企业定制品牌名
+	svcMenu := BuildMenuSpec(State{Online: true, ServiceInstalled: true, BrandName: "智维助手"})
+	if len(svcMenu) == 0 || svcMenu[0].Label != "打开 智维助手 主面板" {
+		t.Fatalf("托盘菜单首项未反映动态品牌名: %+v", svcMenu)
+	}
 	for _, m := range svcMenu {
 		if m.ID == MenuIDQuit || m.ID == MenuIDInstallService {
 			t.Fatalf("服务守护态托盘菜单不应包含退出或安装服务项: %s", m.ID)
@@ -81,7 +87,16 @@ func TestTrayMenuIconTooltipAndDestroyReleasesMemoryCallbacks(t *testing.T) {
 		t.Fatalf("未安装服务态托盘菜单应同时包含一键安装后台服务与退出客户端: install=%v quit=%v", hasInstall, hasQuit)
 	}
 
-	// 3. 提示文本满足 Win32 127 UTF-16 上限且不含“便携”
+	// 3. 提示文本满足 Win32 127 UTF-16 上限、不含“便携”且优先使用动态品牌名
+	customTip := FormatTooltip("PCManager", State{
+		Online:           true,
+		ServiceInstalled: true,
+		BrandName:        "智维助手",
+		Hostname:         "FIN-PC-01",
+	})
+	if !strings.HasPrefix(customTip, "智维助手 · 在线 (服务守护中)") {
+		t.Fatalf("托盘 Tooltip 未正确使用动态品牌名: %q", customTip)
+	}
 	longTip := FormatTooltip("PCManager", State{
 		Online:           true,
 		ServiceInstalled: false,
@@ -100,21 +115,23 @@ func TestTrayMenuIconTooltipAndDestroyReleasesMemoryCallbacks(t *testing.T) {
 	var destroyedCount int
 	var createdWin *fakeWin
 	var capturedOpts mygo.WindowOptions
+	ft := &fakeTray{}
 
-	ctrl := NewController(Config{StartMinimized: true}, Callbacks{
-		GetState:          func() State { return State{Online: true, ServiceInstalled: false} },
+	ctrl := NewController(Config{AppName: "初版名称", StartMinimized: true}, Callbacks{
+		GetState:          func() State { return State{Online: true, ServiceInstalled: false, BrandName: "初版名称"} },
 		CreateLiteContent: func() mygo.Content { return ui.View(func(*ui.Context) {}) },
 		OnWindowBound:     func(inv func()) { boundEvents = append(boundEvents, inv != nil) },
 		OnWindowDestroyed: func() { destroyedCount++ },
 	})
 	ctrl.runOnMain = func(fn func()) { fn() }
 	ctrl.setAppTheme = func(mygo.ThemeSource) {}
-	ctrl.createTray = func(mygo.TrayOptions) (trayHandle, error) { return &fakeTray{}, nil }
+	ctrl.createTray = func(mygo.TrayOptions) (trayHandle, error) { return ft, nil }
 	ctrl.makeWindow = func(opts mygo.WindowOptions) windowHandle {
 		capturedOpts = opts
-		createdWin = &fakeWin{}
+		createdWin = &fakeWin{title: opts.Title}
 		return createdWin
 	}
+	ctrl.tray = ft
 
 	if ctrl.HasLiveWindow() {
 		t.Fatal("静默驻留托盘时不应存在活跃窗口")
@@ -122,6 +139,21 @@ func TestTrayMenuIconTooltipAndDestroyReleasesMemoryCallbacks(t *testing.T) {
 	ctrl.ShowOrCreateWindow()
 	if !ctrl.HasLiveWindow() || createdWin == nil || createdWin.shown != 1 {
 		t.Fatal("点击打开窗口失败")
+	}
+	if capturedOpts.Title != "初版名称 企业电脑运维客户端" {
+		t.Fatalf("窗口初始标题未采用定制品牌名: %q", capturedOpts.Title)
+	}
+	// 动态热更新品牌名应即时同步窗口标题、重绘与托盘 Tooltip/菜单
+	ctrl.SetBrandName("云帆终端管家")
+	if createdWin.title != "云帆终端管家 企业电脑运维客户端" || createdWin.invalid < 1 {
+		t.Fatalf("SetBrandName 未热更新窗口标题或重绘: title=%q inv=%d", createdWin.title, createdWin.invalid)
+	}
+	if !strings.HasPrefix(ft.tip, "云帆终端管家 ·") || ft.menuCount < 1 {
+		t.Fatalf("SetBrandName 未同步托盘 Tooltip/菜单: tip=%q menuCount=%d", ft.tip, ft.menuCount)
+	}
+	ctrl.RefreshState(State{Online: true, ServiceInstalled: true, BrandName: "星辰运维助手"})
+	if createdWin.title != "星辰运维助手 企业电脑运维客户端" || !strings.HasPrefix(ft.tip, "星辰运维助手 · 在线") {
+		t.Fatalf("RefreshState 品牌热切换未生效: title=%q tip=%q", createdWin.title, ft.tip)
 	}
 	if capturedOpts.Width != 950 || capturedOpts.Height != 550 || capturedOpts.MinWidth != 860 || capturedOpts.MinHeight != 500 {
 		t.Fatalf("默认宽屏窗口尺寸不符: %dx%d (min %dx%d)", capturedOpts.Width, capturedOpts.Height, capturedOpts.MinWidth, capturedOpts.MinHeight)

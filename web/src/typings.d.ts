@@ -22,6 +22,7 @@ declare namespace API {
     dbDriver?: string;
     uptimeSec?: number;
     externalUrl?: string;
+    agentBrandName?: string;
   }
 
   export interface BootstrapStatus {
@@ -33,6 +34,20 @@ declare namespace API {
     passkeyEnabled?: boolean;
     latestClientVersion?: string;
     latestClientDownloadUrl?: string;
+    agentBrandName?: string;
+  }
+
+  export interface SystemBranding {
+    agentBrandName: string;
+    defaultBrandName: string;
+    onlineDevices: number;
+    updatedAt?: string;
+  }
+
+  export interface UpdateBrandingResult {
+    agentBrandName: string;
+    pushedOnlineCount: number;
+    updatedAt: string;
   }
 
   export interface SysRole {

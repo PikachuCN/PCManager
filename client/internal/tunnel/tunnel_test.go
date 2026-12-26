@@ -55,9 +55,13 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 		gotSnapshotAck  bool
 		gotDesktopVid   bool
 		gotEventHandled bool
+		gotBrandEvent   string
+		brandCallbacks  []string
 		tunnelHeaders   http.Header
 	)
 	doneCh := make(chan struct{})
+	hbBrandDone := make(chan struct{})
+	var hbBrandOnce sync.Once
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -68,13 +72,14 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			// 刻意返回数字型 deviceId（与 Go Server GORM uint 主键 100% 对齐）
+			// 刻意返回数字型 deviceId（与 Go Server GORM uint 主键 100% 对齐）并附带企业定制品牌名
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 0,
 				"data": map[string]any{
-					"deviceId":     42,
-					"deviceSecret": "pcm_secret_loopback",
-					"groupName":    "研发部",
+					"deviceId":       42,
+					"deviceSecret":   "pcm_secret_loopback",
+					"groupName":      "研发部",
+					"agentBrandName": "星辰桌面管家",
 				},
 			})
 
@@ -100,7 +105,7 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 			}
 			defer sess.Close()
 
-			// 1. 接受客户端打开的 0x01 CONTROL_RPC 流并读取首条 heartbeat
+			// 1. 接受客户端打开的 0x01 CONTROL_RPC 流并读取首条 heartbeat request，回复带最新品牌名的 ACK
 			ctrlStream, err := sess.AcceptStream()
 			if err != nil {
 				return
@@ -114,13 +119,28 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 				mu.Lock()
 				gotHeartbeat = true
 				mu.Unlock()
+				if hbFrame.Type == "request" && hbFrame.ID != "" {
+					_ = WriteRPCFrame(ctrlStream, &RPCFrame{
+						ID:      hbFrame.ID,
+						Type:    "response",
+						Action:  ActionHeartbeat,
+						OK:      true,
+						Payload: json.RawMessage(`{"ack":true,"agentBrandName":"云帆运维助手"}`),
+					})
+				}
 			}
 
-			// 2. 服务端先下发带非空 ID 的单向 event（客户端应处理但不回发 response），再下发 capture_snapshot request
+			// 2. 服务端下发单向 push_policy 与 update_branding 事件（客户端均不回发多余空 response），再下发 capture_snapshot request
 			_ = WriteRPCFrame(ctrlStream, &RPCFrame{
 				ID:     "evt-nonempty-1",
 				Type:   "event",
 				Action: ActionPushPolicy,
+			})
+			_ = WriteRPCFrame(ctrlStream, &RPCFrame{
+				ID:      "evt-brand-1",
+				Type:    "event",
+				Action:  ActionUpdateBranding,
+				Payload: json.RawMessage(`{"agentBrandName":"智维终端"}`),
 			})
 			_ = WriteRPCFrame(ctrlStream, &RPCFrame{
 				ID:     "snap-req-1",
@@ -178,10 +198,28 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 		HeartbeatProvider: func() any {
 			return map[string]any{"cpuPercent": 12.5}
 		},
-		OnRPC: func(_ context.Context, action string, _ json.RawMessage) (any, error) {
+		OnBrandNameChanged: func(brandName string) {
+			mu.Lock()
+			brandCallbacks = append(brandCallbacks, brandName)
+			mu.Unlock()
+			if brandName == "云帆运维助手" {
+				hbBrandOnce.Do(func() { close(hbBrandDone) })
+			}
+		},
+		OnRPC: func(_ context.Context, action string, payload json.RawMessage) (any, error) {
 			if action == ActionPushPolicy {
 				mu.Lock()
 				gotEventHandled = true
+				mu.Unlock()
+				return nil, nil
+			}
+			if action == ActionUpdateBranding {
+				var req struct {
+					AgentBrandName string `json:"agentBrandName"`
+				}
+				_ = json.Unmarshal(payload, &req)
+				mu.Lock()
+				gotBrandEvent = req.AgentBrandName
 				mu.Unlock()
 				return nil, nil
 			}
@@ -213,12 +251,23 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("Smux v2 客户端回环测试超时")
 	}
+	select {
+	case <-hbBrandDone:
+	case <-ctx.Done():
+		t.Fatal("等待 heartbeat ACK 品牌名落盘回调超时")
+	}
 	cancel()
 
 	mu.Lock()
 	defer mu.Unlock()
-	if !gotHeartbeat || !gotEventHandled || !gotSnapshotAck || !gotDesktopVid {
-		t.Fatalf("Smux 回环未全部通过: hb=%v evt=%v snap=%v desktop=%v", gotHeartbeat, gotEventHandled, gotSnapshotAck, gotDesktopVid)
+	if !gotHeartbeat || !gotEventHandled || !gotSnapshotAck || !gotDesktopVid || gotBrandEvent != "智维终端" {
+		t.Fatalf("Smux 回环未全部通过: hb=%v evt=%v snap=%v desktop=%v brandEvt=%q", gotHeartbeat, gotEventHandled, gotSnapshotAck, gotDesktopVid, gotBrandEvent)
+	}
+	if len(brandCallbacks) < 2 || brandCallbacks[0] != "星辰桌面管家" || brandCallbacks[1] != "云帆运维助手" {
+		t.Fatalf("enroll 与 heartbeat ACK 品牌名回调序列异常: %+v", brandCallbacks)
+	}
+	if store.Get().EffectiveBrandName() != "云帆运维助手" {
+		t.Fatalf("心跳 ACK 品牌名未持久化: %q", store.Get().EffectiveBrandName())
 	}
 	if tunnelHeaders.Get("X-Client-Version") != "v1.0.0-test" {
 		t.Fatalf("X-Client-Version 头缺失或错误: %q", tunnelHeaders.Get("X-Client-Version"))

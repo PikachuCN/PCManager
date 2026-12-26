@@ -37,6 +37,7 @@ services:
       PCM_GIN_MODE: ${PCM_GIN_MODE:-release}
       PCM_DATA_DIR: "/app/data"
       PCM_EXTERNAL_URL: ${PCM_EXTERNAL_URL:-http://localhost:5000}
+      PCM_AGENT_BRAND_NAME: ${PCM_AGENT_BRAND_NAME:-PCManager}
 
       # 数据库配置（默认 SQLite；切换至 postgres/mysql 时设置 PCM_DB_DRIVER 与 PCM_DB_DSN）
       PCM_DB_DRIVER: ${PCM_DB_DRIVER:-sqlite}

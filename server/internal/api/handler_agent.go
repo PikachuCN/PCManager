@@ -440,15 +440,16 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 	_ = s.db.First(&grp, dev.GroupID).Error
 
 	OK(c, gin.H{
-		"id":           dev.ID,
-		"deviceId":     strconv.FormatUint(uint64(dev.ID), 10),
-		"hardwareUuid": dev.HardwareUUID,
-		"deviceSecret": plainSecret,
-		"groupId":      dev.GroupID,
-		"groupName":    grp.Name,
-		"assetCode":    dev.McmsAssetCode,
-		"reEnrolled":   !isNew,
-		"serverTime":   now,
+		"id":             dev.ID,
+		"deviceId":       strconv.FormatUint(uint64(dev.ID), 10),
+		"hardwareUuid":   dev.HardwareUUID,
+		"deviceSecret":   plainSecret,
+		"groupId":        dev.GroupID,
+		"groupName":      grp.Name,
+		"assetCode":      dev.McmsAssetCode,
+		"agentBrandName": s.getAgentBrandName(),
+		"reEnrolled":     !isNew,
+		"serverTime":     now,
 	})
 }
 
@@ -610,13 +611,14 @@ func (s *Server) processAgentHeartbeat(dev *model.Device, raw json.RawMessage, r
 	// Evaluate automatic OTA upgrade policy
 	s.otaSvc.EnsureAutoUpgradeForDevice(dev, s.cfg.Server.ExternalURL)
 
-	// Return current group policy & MCMS asset info in heartbeat ack
+	// Return current group policy, MCMS asset info & customized client brand name in heartbeat ack
 	pol := s.resolveDevicePolicy(dev.GroupID)
 	return gin.H{
-		"serverTime":    now,
-		"mcmsAssetCode": dev.McmsAssetCode,
-		"custodianName": dev.McmsCustodianName,
-		"policy":        pol,
+		"serverTime":     now,
+		"mcmsAssetCode":  dev.McmsAssetCode,
+		"custodianName":  dev.McmsCustodianName,
+		"agentBrandName": s.getAgentBrandName(),
+		"policy":         pol,
 	}, nil
 }
 
@@ -904,7 +906,7 @@ func (s *Server) handleProvisionInstallPS1(c *gin.Context) {
 	arch := strings.TrimSpace(c.DefaultQuery("arch", "amd64"))
 	activeRel, _ := s.otaSvc.PickActiveRelease("stable", arch)
 	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
-	script := ota.GenerateInstallPS1(baseURL, et.Token, arch, activeRel)
+	script := ota.GenerateInstallPS1WithBrand(baseURL, et.Token, arch, s.getAgentBrandName(), activeRel)
 
 	// Emit UTF-8 with BOM so Windows PowerShell 5.1 renders Chinese output cleanly without mojibake.
 	bom := []byte{0xEF, 0xBB, 0xBF}

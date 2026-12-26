@@ -117,7 +117,7 @@ func (c *Controller) renderTitleBar(ctx *ui.Context, snap viewSnapshot, p Palett
 				Children(func() {
 					ui.Box(ctx).Size(8, 8).Radius(4).Background(dotColor).Shrink(0)
 
-					ui.Text(ctx, "PCManager").
+					ui.Text(ctx, EffectiveBrandName(st.BrandName)).
 						FontSize(13).
 						FontWeight(600).
 						TextColor(p.TextPrimary).
@@ -271,7 +271,7 @@ func (c *Controller) renderSidebar(ctx *ui.Context, snap viewSnapshot, p Palette
 					if st.ServiceInstalled {
 						ui.Row(ctx).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
 							ui.Box(ctx).Size(6, 6).Radius(3).Background(p.Emerald).Shrink(0)
-							ui.Text(ctx, "PCManagerService 守护中").FontSize(10.5).FontWeight(500).TextColor(p.Emerald).SingleLine().Ellipsis("...")
+							ui.Text(ctx, "系统服务守护运行中").FontSize(10.5).FontWeight(500).TextColor(p.Emerald).SingleLine().Ellipsis("...")
 						})
 					} else {
 						ui.Text(ctx, "安装为系统服务可实现开机自启与无人值守保活").

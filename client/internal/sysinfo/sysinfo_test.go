@@ -118,4 +118,9 @@ func TestFormatUptimeAndDiagnosticSummary(t *testing.T) {
 	if strings.Contains(doc, "便携") {
 		t.Fatalf("配置单不应包含便携字样:\n%s", doc)
 	}
+
+	customDoc := FormatDiagnosticSummary(prof, m, "ZC-2026008", "财务部", "203.0.113.8", "https://pc.example.com", "v1.0.0", true, "智维终端管家")
+	if !strings.HasPrefix(customDoc, "================ 智维终端管家 整机硬件与网络配置单 ================") {
+		t.Fatalf("配置单首行未使用定制品牌名:\n%s", customDoc)
+	}
 }

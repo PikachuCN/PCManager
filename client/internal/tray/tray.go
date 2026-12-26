@@ -48,6 +48,7 @@ type State struct {
 	Online           bool
 	Connecting       bool
 	ServiceInstalled bool
+	BrandName        string
 	Hostname         string
 	AssetCode        string
 	Version          string
@@ -83,6 +84,7 @@ type windowHandle interface {
 	Focus()
 	Destroy()
 	Invalidate()
+	SetTitle(title string)
 	SetVibrancy(v mygo.Vibrancy)
 	SetWindowButtonsTheme(s mygo.ThemeSource)
 }
@@ -114,18 +116,31 @@ type Controller struct {
 	setupDone bool
 	quitting  bool
 	theme     string
+	brandName string
 	state     State
 	tray      trayHandle
 	win       windowHandle
 }
 
+// EffectiveBrandName 规范化托盘与窗口标题使用的企业定制显示名（空值回退 "PCManager"）。
+func EffectiveBrandName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "PCManager"
+	}
+	return s
+}
+
+// FormatWindowTitle 构造原生 GPU 窗口标题栏 Caption。
+func FormatWindowTitle(brandName string) string {
+	return EffectiveBrandName(brandName) + " 企业电脑运维客户端"
+}
+
 // NewController 构造托盘生命周期控制器（默认 950x550 宽屏双栏尺寸）。
 func NewController(cfg Config, cb Callbacks) *Controller {
-	if strings.TrimSpace(cfg.AppName) == "" {
-		cfg.AppName = "PCManager"
-	}
+	cfg.AppName = EffectiveBrandName(cfg.AppName)
 	if strings.TrimSpace(cfg.WindowTitle) == "" {
-		cfg.WindowTitle = "PCManager 企业电脑运维客户端"
+		cfg.WindowTitle = FormatWindowTitle(cfg.AppName)
 	}
 	if cfg.WindowWidth <= 0 {
 		cfg.WindowWidth = DefaultWindowWidth
@@ -150,13 +165,15 @@ func NewController(cfg Config, cb Callbacks) *Controller {
 		setAppTheme:      mygo.Theme.SetSource,
 		supportsBackdrop: platformSupportsSystemBackdrop,
 		theme:            cfg.InitialTheme,
+		brandName:        cfg.AppName,
 	}
 	c.makeWindow = c.defaultMakeWindow
 	return c
 }
 
-// BuildMenuSpec 构建零 Emoji 简体中文托盘右键菜单结构（区分“服务守护中”与“未安装服务”状态）。
+// BuildMenuSpec 构建零 Emoji 简体中文托盘右键菜单结构（区分“服务守护中”与“未安装服务”状态，支持企业动态品牌名）。
 func BuildMenuSpec(st State) []MenuItemSpec {
+	brand := EffectiveBrandName(st.BrandName)
 	connText := "离线"
 	if st.Online {
 		connText = "在线"
@@ -168,7 +185,7 @@ func BuildMenuSpec(st State) []MenuItemSpec {
 		svcText = "服务守护中"
 	}
 	items := []MenuItemSpec{
-		{ID: MenuIDOpen, Label: "打开 PCManager 主面板", Type: mygo.MenuItemNormal},
+		{ID: MenuIDOpen, Label: fmt.Sprintf("打开 %s 主面板", brand), Type: mygo.MenuItemNormal},
 		{ID: MenuIDStatus, Label: fmt.Sprintf("状态：%s · %s", svcText, connText), Type: mygo.MenuItemNormal, Disabled: true},
 		{Type: mygo.MenuItemSeparator},
 		{ID: MenuIDSyncNow, Label: "立即同步状态", Type: mygo.MenuItemNormal},
@@ -186,8 +203,12 @@ func BuildMenuSpec(st State) []MenuItemSpec {
 	return items
 }
 
-// FormatTooltip 构建满足 Win32 127 UTF-16 字符上限的零 Emoji 托盘提示文本。
+// FormatTooltip 构建满足 Win32 127 UTF-16 字符上限的零 Emoji 托盘提示文本（优先展示动态定制品牌名）。
 func FormatTooltip(appName string, st State) string {
+	brand := strings.TrimSpace(st.BrandName)
+	if brand == "" {
+		brand = EffectiveBrandName(appName)
+	}
 	svc := "未安装服务"
 	if st.ServiceInstalled {
 		svc = "服务守护中"
@@ -198,7 +219,7 @@ func FormatTooltip(appName string, st State) string {
 	} else if st.Connecting {
 		conn = "重连中"
 	}
-	lines := []string{fmt.Sprintf("%s - %s (%s)", appName, svc, conn)}
+	lines := []string{fmt.Sprintf("%s · %s (%s)", brand, conn, svc)}
 	if st.Hostname != "" {
 		line := st.Hostname
 		if st.AssetCode != "" {
@@ -261,6 +282,15 @@ func (c *Controller) Setup() error {
 
 	c.applyThemeSource(c.Theme())
 	st := c.currentState()
+	brand := EffectiveBrandName(st.BrandName)
+	if strings.TrimSpace(st.BrandName) == "" {
+		brand = c.BrandName()
+		st.BrandName = brand
+	} else {
+		c.mu.Lock()
+		c.brandName = brand
+		c.mu.Unlock()
+	}
 
 	createFn := c.createTray
 	if createFn == nil {
@@ -271,7 +301,7 @@ func (c *Controller) Setup() error {
 	tr, err := createFn(mygo.TrayOptions{
 		ID:      "pcmanager.agent.tray",
 		Icon:    DefaultIconPNG(st.Online),
-		ToolTip: FormatTooltip(c.cfg.AppName, st),
+		ToolTip: FormatTooltip(brand, st),
 		Menu:    c.buildNativeMenu(st),
 	})
 	if err != nil {
@@ -343,6 +373,45 @@ func (c *Controller) applyThemeSource(theme string) mygo.ThemeSource {
 	return src
 }
 
+// BrandName 返回当前生效的企业定制客户端显示名。
+func (c *Controller) BrandName() string {
+	c.mu.RLock()
+	b := c.brandName
+	c.mu.RUnlock()
+	return EffectiveBrandName(b)
+}
+
+// SetBrandName 热更新企业定制客户端显示名：同步刷新已打开窗口标题栏 Caption、重绘界面并更新托盘菜单与 Tooltip。
+func (c *Controller) SetBrandName(brandName string) {
+	brand := EffectiveBrandName(brandName)
+	c.mu.Lock()
+	if c.quitting {
+		c.mu.Unlock()
+		return
+	}
+	c.brandName = brand
+	st := c.state
+	st.BrandName = brand
+	c.state = st
+	tr := c.tray
+	w := c.win
+	c.mu.Unlock()
+
+	menu := c.buildNativeMenu(st)
+	tip := FormatTooltip(brand, st)
+	title := FormatWindowTitle(brand)
+	c.runOnMain(func() {
+		if tr != nil {
+			tr.SetMenu(menu)
+			tr.SetToolTip(tip)
+		}
+		if w != nil && !w.IsDestroyed() {
+			w.SetTitle(title)
+			w.Invalidate()
+		}
+	})
+}
+
 // ShowOrCreateWindow 按需创建或唤起 950x550 mygo/ui 纯 GPU 原生主窗口（绝不启动 WebView2）。
 func (c *Controller) ShowOrCreateWindow() {
 	c.mu.RLock()
@@ -356,12 +425,14 @@ func (c *Controller) ShowOrCreateWindow() {
 		c.mu.RLock()
 		w := c.win
 		theme := c.theme
+		brand := EffectiveBrandName(c.brandName)
 		c.mu.RUnlock()
 
 		if w != nil && !w.IsDestroyed() {
 			if w.IsMinimized() {
 				w.Restore()
 			}
+			w.SetTitle(FormatWindowTitle(brand))
 			w.Show()
 			w.Focus()
 			w.Invalidate()
@@ -380,7 +451,7 @@ func (c *Controller) ShowOrCreateWindow() {
 			vib = mygo.VibrancyGlass
 		}
 		opts := mygo.WindowOptions{
-			Title:           c.cfg.WindowTitle,
+			Title:           FormatWindowTitle(brand),
 			Width:           c.cfg.WindowWidth,
 			Height:          c.cfg.WindowHeight,
 			MinWidth:        c.cfg.MinWidth,
@@ -442,21 +513,36 @@ func (c *Controller) HasLiveWindow() bool {
 	return w != nil && !w.IsDestroyed()
 }
 
-// RefreshState 更新托盘菜单与提示文本。
+// RefreshState 更新托盘菜单与提示文本；当动态品牌名变更时同步热更新打开窗口的标题栏与重绘。
 func (c *Controller) RefreshState(st State) {
 	c.mu.Lock()
+	brand := strings.TrimSpace(st.BrandName)
+	if brand == "" {
+		brand = EffectiveBrandName(c.brandName)
+	}
+	st.BrandName = brand
+	brandChanged := brand != EffectiveBrandName(c.brandName)
+	c.brandName = brand
 	c.state = st
 	tr := c.tray
+	w := c.win
 	quitting := c.quitting
 	c.mu.Unlock()
-	if quitting || tr == nil {
+	if quitting || (tr == nil && !brandChanged) {
 		return
 	}
 	menu := c.buildNativeMenu(st)
-	tip := FormatTooltip(c.cfg.AppName, st)
+	tip := FormatTooltip(brand, st)
+	title := FormatWindowTitle(brand)
 	c.runOnMain(func() {
-		tr.SetMenu(menu)
-		tr.SetToolTip(tip)
+		if tr != nil {
+			tr.SetMenu(menu)
+			tr.SetToolTip(tip)
+		}
+		if brandChanged && w != nil && !w.IsDestroyed() {
+			w.SetTitle(title)
+			w.Invalidate()
+		}
 	})
 }
 

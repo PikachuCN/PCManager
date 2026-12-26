@@ -31,6 +31,7 @@ const (
 	ActionOTAStatus          = "ota_status"
 	ActionSetControlBanner   = "set_control_banner"
 	ActionUpdateServerConfig = "update_server_config"
+	ActionUpdateBranding     = "update_branding"
 	ActionWxDBKeyReport      = "wx_db_key_report"
 	ActionWxSyncContacts   = "wx_sync_contacts"
 	ActionWxSyncMessages   = "wx_sync_messages"

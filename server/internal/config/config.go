@@ -33,10 +33,11 @@ type Config struct {
 }
 
 type ServerConfig struct {
-	HttpAddr    string `yaml:"httpAddr"`
-	ExternalURL string `yaml:"externalUrl"`
-	GinMode     string `yaml:"ginMode"`
-	DataDir     string `yaml:"dataDir"`
+	HttpAddr       string `yaml:"httpAddr"`
+	ExternalURL    string `yaml:"externalUrl"`
+	GinMode        string `yaml:"ginMode"`
+	DataDir        string `yaml:"dataDir"`
+	AgentBrandName string `yaml:"agentBrandName"`
 }
 
 type DatabaseConfig struct {
@@ -90,9 +91,10 @@ type RetentionConfig struct {
 func Default() *Config {
 	return &Config{
 		Server: ServerConfig{
-			HttpAddr: ":5000",
-			GinMode:  "release",
-			DataDir:  "./data",
+			HttpAddr:       ":5000",
+			GinMode:        "release",
+			DataDir:        "./data",
+			AgentBrandName: "PCManager",
 		},
 		Database: DatabaseConfig{
 			Driver:       "sqlite",
@@ -182,6 +184,9 @@ func Load(configPath string) (*Config, error) {
 		cfg.Security.EncryptionKey = encKey
 	}
 
+	if strings.TrimSpace(cfg.Server.AgentBrandName) == "" {
+		cfg.Server.AgentBrandName = "PCManager"
+	}
 	if cfg.Auth.TokenExpireHours <= 0 {
 		cfg.Auth.TokenExpireHours = 72
 	}
@@ -216,6 +221,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("PCM_DATA_DIR"); v != "" {
 		cfg.Server.DataDir = v
+	}
+	if v := os.Getenv("PCM_AGENT_BRAND_NAME"); v != "" {
+		cfg.Server.AgentBrandName = strings.TrimSpace(v)
 	}
 
 	if v := os.Getenv("PCM_DB_DRIVER"); v != "" {

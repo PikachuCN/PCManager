@@ -100,6 +100,7 @@ flowchart LR
   "deviceId": "dev_01JXYZ...",
   "deviceSecret": "64字节高熵随机令牌",
   "groupId": 1,
+  "agentBrandName": "PCManager",
   "serverTime": "2026-12-26T12:00:00Z"
 }
 ```
@@ -158,7 +159,8 @@ flowchart LR
 
 | `action` | 方向 | `type` | 说明 |
 | :--- | :--- | :--- | :--- |
-| `heartbeat` | Agent → Server | `event` | 周期上报 CPU/内存/C 盘占用、活跃登录用户、前台窗口摘要、内网/公网 IP、KMS 状态、托盘在线状态与受管微信号数 |
+| `heartbeat` | Agent → Server | `event` | 周期上报 CPU/内存/C 盘占用、活跃登录用户、前台窗口摘要、内网/公网 IP、KMS 状态、托盘在线状态与受管微信号数；服务端 ACK 响应同时附带最新 `agentBrandName` 用于离线重连兜底同步 |
+| `update_branding` | Server → Agent | `event` | 管理员在后台修改企业定制客户端软件名称后实时广播下发（payload `{ "agentBrandName": "..." }`）；客户端持久化至本地配置并经 Named Pipe IPC 1 秒内热刷新窗口标题栏、托盘提示与菜单，**不改变** SCM 服务名 `PCManagerService` 与命名管道路径 |
 | `capture_snapshot` | Server → Agent | `req`/`resp` | 设备墙按需抓拍单帧缩略图（默认 16:10，~25KB JPEG Base64 + 宽高 + 时间戳），锁屏无画面返回 `locked: true` |
 | `exec_command` | Server → Agent | `req`/`resp` | 下发远程 PowerShell/CMD/内置运维指令（支持超时与输出截断限制） |
 | `command_result` | Agent → Server | `event` | 异步上报长耗时命令执行退出码与标准输出/错误 |
@@ -246,8 +248,8 @@ flowchart LR
 
 | 分组 | 方法与路径 | 鉴权 / 权限码 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **认证与引导** | `GET /api/v1/system/version` | 匿名 | 健康检查、版本号、构建提交与时间 |
-| | `GET /api/v1/auth/bootstrap-status` | 匿名 | 首次启动改密引导状态与最新客户端下载链接 |
+| **认证与引导** | `GET /api/v1/system/version` | 匿名 | 健康检查、版本号、构建提交、时间与当前 `agentBrandName` |
+| | `GET /api/v1/auth/bootstrap-status` | 匿名 | 首次启动改密引导状态、最新客户端下载链接与当前 `agentBrandName` |
 | | `POST /api/v1/auth/login` | 匿名 | 账密登录签发 JWT |
 | | `GET /api/v1/auth/me` | JWT | 当前用户信息、角色、29 项权限码与分组范围 |
 | | `POST /api/v1/auth/change-password` | JWT | 修改个人密码（首次改密永久关闭引导卡） |
@@ -286,4 +288,5 @@ flowchart LR
 | | `GET /api/crm/contacts`, `PUT /api/crm/contacts/:wxid`, `GET /api/crm/accounts` | `X-Api-Key` | 兼容旧版 PCAssistant CRM 增量拉取与回写 |
 | **系统与权限** | `GET/POST/PUT/DELETE /api/v1/system/users[/:id]` | `system:user:manage` | 多用户账号管理 |
 | | `GET/POST/PUT/DELETE /api/v1/system/roles[/:id]` & `GET .../permissions` | `system:role:manage` | 角色权限树与分组 `DataScope` 配置 |
+| | `GET /api/v1/system/branding` & `PUT /api/v1/system/branding` | 登录 / 任一系统管理权 | 查询或修改企业定制客户端软件名称（`<=32` 字符），保存后立即经 Smux `update_branding` 广播全网在线电脑 |
 | | `GET /api/v1/system/audit-logs` & `POST /api/v1/system/backup` | `system:audit:view` / `backup:manage` | 操作审计日志与数据库在线热备份下载 |

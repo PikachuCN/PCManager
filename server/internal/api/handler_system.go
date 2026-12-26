@@ -1,28 +1,149 @@
 package api
 
 import (
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pcmanager/pcmanager-server/internal/auth"
 	"github.com/pcmanager/pcmanager-server/internal/model"
 	"github.com/pcmanager/pcmanager-server/internal/store"
+	"github.com/pcmanager/pcmanager-server/internal/tunnel"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+const (
+	defaultAgentBrandName    = "PCManager"
+	settingKeyAgentBrandName = "agent_brand_name"
+	maxAgentBrandNameRunes   = 32
+)
+
+func sanitizeBrandName(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (s *Server) getAgentBrandNameWithMeta() (string, *time.Time) {
+	var setting model.SystemSetting
+	if err := s.db.Where(model.SystemSetting{Key: settingKeyAgentBrandName}).First(&setting).Error; err == nil {
+		if clean := sanitizeBrandName(setting.Value); clean != "" {
+			t := setting.UpdatedAt
+			return clean, &t
+		}
+	}
+	if s.cfg != nil {
+		if clean := sanitizeBrandName(s.cfg.Server.AgentBrandName); clean != "" {
+			return clean, nil
+		}
+	}
+	return defaultAgentBrandName, nil
+}
+
+func (s *Server) getAgentBrandName() string {
+	name, _ := s.getAgentBrandNameWithMeta()
+	return name
+}
 
 func (s *Server) handleSystemVersion(c *gin.Context) {
 	OK(c, gin.H{
-		"name":      "PCManager",
-		"version":   s.buildInfo.Version,
-		"commit":    s.buildInfo.Commit,
-		"buildTime": s.buildInfo.BuildTime,
-		"goVersion": runtime.Version(),
-		"dbDriver":  s.store.Driver,
-		"uptimeSec": int64(time.Since(s.startedAt).Seconds()),
+		"name":           "PCManager",
+		"agentBrandName": s.getAgentBrandName(),
+		"version":        s.buildInfo.Version,
+		"commit":         s.buildInfo.Commit,
+		"buildTime":      s.buildInfo.BuildTime,
+		"goVersion":      runtime.Version(),
+		"dbDriver":       s.store.Driver,
+		"uptimeSec":      int64(time.Since(s.startedAt).Seconds()),
+	})
+}
+
+func (s *Server) handleGetSystemBranding(c *gin.Context) {
+	name, updatedAt := s.getAgentBrandNameWithMeta()
+	OK(c, gin.H{
+		"agentBrandName":   name,
+		"defaultBrandName": defaultAgentBrandName,
+		"onlineDevices":    s.hub.OnlineCount(),
+		"updatedAt":        updatedAt,
+	})
+}
+
+func (s *Server) handleUpdateSystemBranding(c *gin.Context) {
+	var req struct {
+		AgentBrandName string `json:"agentBrandName"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "无效的请求参数")
+		return
+	}
+
+	cleaned := sanitizeBrandName(req.AgentBrandName)
+	if utf8.RuneCountInString(cleaned) > maxAgentBrandNameRunes {
+		BadRequest(c, fmt.Sprintf("客户端软件名称不能超过 %d 个字符", maxAgentBrandNameRunes))
+		return
+	}
+	finalName := cleaned
+	if finalName == "" {
+		finalName = defaultAgentBrandName
+	}
+
+	now := time.Now().UTC()
+	setting := model.SystemSetting{
+		Key:         settingKeyAgentBrandName,
+		Value:       finalName,
+		Description: "企业定制客户端软件名称（Agent 显示名）",
+		UpdatedAt:   now,
+	}
+	if err := s.db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "key"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", "description", "updated_at"}),
+	}).Create(&setting).Error; err != nil {
+		ServerError(c, "保存客户端品牌名称失败: "+err.Error())
+		return
+	}
+
+	pushed := s.hub.BroadcastEvent(tunnel.ActionUpdateBranding, map[string]any{
+		"agentBrandName": finalName,
+	})
+
+	ua := getUserAccess(c)
+	var userID uint
+	username := "system"
+	if ua != nil {
+		userID = ua.User.ID
+		username = ua.User.Username
+	}
+	_ = s.db.Create(&model.AuditLog{
+		UserID:     userID,
+		Username:   username,
+		Action:     "system.branding.update",
+		Resource:   "system",
+		ResourceID: settingKeyAgentBrandName,
+		Method:     http.MethodPut,
+		Path:       c.Request.URL.Path,
+		StatusCode: http.StatusOK,
+		ClientIP:   c.ClientIP(),
+		Detail:     fmt.Sprintf("agentBrandName=%s, pushedOnlineCount=%d", finalName, pushed),
+		CreatedAt:  now,
+	}).Error
+
+	OK(c, gin.H{
+		"agentBrandName":    finalName,
+		"pushedOnlineCount": pushed,
+		"updatedAt":         now,
 	})
 }
 

@@ -9,6 +9,8 @@ server:
   httpAddr: ":5000"
   # 服务端公开访问基地址（用于生成一键装机脚本、客户端 OTA 下载链接与 Passkey Origin 回退）
   externalUrl: "https://pcm.example.com"
+  # 默认企业定制客户端软件名称（最长 32 字符；亦可在管理后台「系统与权限 → 客户端品牌定制」随时修改并经 Smux 实时推送至全网客户端）
+  agentBrandName: "PCManager"
   # Gin 运行模式：release | debug | test
   ginMode: "release"
   # 运行数据目录（存放 SQLite 数据库、自动生成的 .jwt_secret/.enc_key、OTA 升级包 releases/、

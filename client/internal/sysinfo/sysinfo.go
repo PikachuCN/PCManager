@@ -166,14 +166,20 @@ func FormatUptime(seconds uint64) string {
 }
 
 // FormatDiagnosticSummary 生成工整、适合现场 IT 维修与工单报修一键复制的《本机硬件与网络配置单》。
+// 可选参数 brandName 用于替换首行定制品牌名（留空默认 "PCManager"）。
 func FormatDiagnosticSummary(
 	prof HardwareProfile,
 	m Metrics,
 	assetCode, groupName, publicIP, serverURL, clientVersion string,
 	serviceInstalled bool,
+	brandName ...string,
 ) string {
+	brand := "PCManager"
+	if len(brandName) > 0 && strings.TrimSpace(brandName[0]) != "" {
+		brand = strings.TrimSpace(brandName[0])
+	}
 	var b strings.Builder
-	b.WriteString("================ PCManager 整机硬件与网络配置单 ================\n")
+	fmt.Fprintf(&b, "================ %s 整机硬件与网络配置单 ================\n", brand)
 	fmt.Fprintf(&b, "计算机名称 : %s\n", fallbackText(prof.Hostname, "未知"))
 	fmt.Fprintf(&b, "MCMS资产号 : %s", fallbackText(assetCode, "未绑定"))
 	if strings.TrimSpace(groupName) != "" {

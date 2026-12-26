@@ -42,7 +42,7 @@ flowchart LR
 ### M3：Go + MyGo 纯 GPU 低内存 Windows 客户端（✅ 已完成 · `4632408`）
 - **交付范围**：
   - 纯 Go `CGO_ENABLED=0` + `github.com/egoist/mygo v0.10.0` (`mygo/ui`)，零 WebView2、零 Emoji；
-  - 单 `exe` 双角色强保活架构：`--service`（Windows SCM 系统服务 + 3 秒桌面托盘拉起守护）+ `--tray`（Win32 托盘 + Named Pipe IPC + 窗口关闭释放缓存）+ 未安装双击便携态；
+  - 单 `exe` 双角色强保活架构：`--service`（Windows SCM 系统服务 + 3 秒桌面托盘拉起守护）+ `--tray`（Win32 托盘 + Named Pipe IPC + 窗口关闭释放缓存）+ 未安装服务直接双击运行；
   - 双层原生 UI：Linear/Apple 极简状态主屏 + PBKDF2 口令解锁的「IT 运维工具箱」（自包含备份还原、桌面/文档/微信目录迁移、KMS 激活与 ANSI/GBK 解码、免提权 ICMP 网络测速折线图、服务器配置与日志）；
   - 多屏 GDI 抓拍、远程桌面推流与 `SendInput` 注入、仅键鼠控制态显示的 Win32 置顶点击穿透警示条；
   - 微信 3.x/4.x 只读定位、纯 Go SQLCipher-4 分页解密、缓存 Key 复用、64 位 `local_type` + zstd XML 聊天解析、XOR 图片与 SILK 语音按需提取；
@@ -62,8 +62,16 @@ flowchart LR
 ### M5：全栈单二进制融合验收与图文并茂产品文档（✅ 已完成）
 - **交付范围**：
   - 执行 `.\scripts\build-all.ps1 -Version "v1.0.0" -IncludeClient` 19s 产出内嵌前端单二进制 `dist\pcmanager.exe`（23.25 MB）与 `dist\pcmanager-agent.exe`（18.90 MB）；
-  - 实机启动服务端与便携态客户端完成 **24/24 项全链路 E2E 冒烟验证**（引导登录、RBAC 跨组 403 拦截、Agent Enroll + Smux v2 隧道上线、实机 32.5 KB 设备墙抓拍与 0x02 实时远控推流、微信 3 号 3 VIP 撞单与 AES-GCM 托管复用、CRM/OpenAPI、Mock MCMS V5 8/8 资产对账、OTA 与 `install.ps1`、静默托盘工作集 25.82 MB 零 WebView2 核验）；
+  - 实机启动服务端与客户端完成 **24/24 项全链路 E2E 冒烟验证**（引导登录、RBAC 跨组 403 拦截、Agent Enroll + Smux v2 隧道上线、实机 32.5 KB 设备墙抓拍与 0x02 实时远控推流、微信 3 号 3 VIP 撞单与 AES-GCM 托管复用、CRM/OpenAPI、Mock MCMS V5 8/8 资产对账、OTA 与 `install.ps1`、静默托盘零 WebView2 核验）；
   - 落盘全部 **12 张高清架构与实机界面配图** 至 `docs/images/`，完成图文并茂的 `README.md` 与 `docs/USER_MANUAL.md`。
+
+### M5.5：客户端极致瘦身、PE 品牌图标、服务态引导与 `950×550` 宽屏配置看板优化（✅ 已完成）
+- **交付范围**：
+  - 100% 剔除 `client/go.mod` 中所有 SQLite / GORM / `modernc.org` 依赖，新增纯 Go 标准库 SQLite3 B-Tree 只读页解析器（`internal/wechat/btreereader.go`，支持 4096B 页与溢出页链），自身数据 100% 纯 JSON/文本存储；
+  - 统一启用 `mygo v0.10.0` 纯 GPU 裁剪标签 `-tags "mygo_nowebview,mygo_noinspector,mygo_nodownload"`，实测 `pcmanager-agent.exe` 体积由 18.90 MB 直降至 **`13.92 MB`（`amd64`）** / **`12.56 MB`（`arm64`）**，CI 与 Release 流水线新增零 SQLite/GORM、PE `.rsrc` 节存在性与 `< 15 MB` 硬性拦截；
+  - 内嵌 16~256 多尺寸高清品牌图标、高分屏 `PerMonitorV2` 清单与版本信息的双架构 PE `.rsrc` 资源（`rsrc_windows_{amd64,arm64}.syso`）；
+  - 取消界面「便携模式」表述，统一为 **「未安装服务」** / **「服务守护中」** 徽章并提供 UAC **「一键安装后台服务」**；
+  - 重构为 **`950×550` 宽屏双栏界面**，首屏呈现维修级整机核心硬件配置单、全盘分区容量明细与 **「一键复制配置单」**，同步更新新版实机 `client-lite-ui.png`、`hero-architecture.png`、`README.md`、`AGENTS.md` 与 `docs/USER_MANUAL.md`。
 
 ### M6：后续演进与企业生态扩展（v1.1+ 规划）
 - 交互式 `0x04 SHELL_PTY` WebSocket 终端（基于 ConPTY）；

@@ -16,17 +16,22 @@ func (s *Sampler) Sample() Metrics {
 	return Metrics{LocalIP: ip}
 }
 
+func QueryUptimeSeconds() uint64      { return 0 }
+func EnumDiskVolumes() []DiskVolume   { return nil }
+
 func CollectProfile() HardwareProfile {
 	host, _ := os.Hostname()
-	ip, mac := DetectPrimaryNetwork()
+	ip, mac, iface := DetectPrimaryNetworkWithName()
 	return HardwareProfile{
-		HardwareUUID: ComputeHardwareUUID("", "", runtime.GOARCH, host),
-		Hostname:     host,
-		OSVersion:    runtime.GOOS,
-		Arch:         runtime.GOARCH,
-		CPUCores:     runtime.NumCPU(),
-		LocalIP:      ip,
-		MACAddress:   mac,
+		HardwareUUID:   ComputeHardwareUUID("", "", runtime.GOARCH, host),
+		Hostname:       host,
+		OSVersion:      runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		CPUCores:       runtime.NumCPU(),
+		LogicalCPUs:    runtime.NumCPU(),
+		NetworkAdapter: iface,
+		LocalIP:        ip,
+		MACAddress:     mac,
 	}
 }
 

@@ -47,7 +47,7 @@ func runServiceRole(store *config.Store) error {
 			case ipc.ActionPing:
 				return map[string]any{"pong": true, "version": Version}, nil
 			case ipc.ActionGetStatus:
-				return buildStatusSnapshot(store, tunClient, sampler, profile, false, true, nil), nil
+				return buildStatusSnapshot(store, tunClient, sampler, profile, true, true, nil), nil
 			case ipc.ActionSyncNow:
 				if tunClient != nil {
 					_ = tunClient.SendEvent(tunnel.ActionHeartbeat, buildHeartbeatPayload(profile, sampler, store.Get()))
@@ -168,36 +168,36 @@ func runTrayRole(store *config.Store, startMinimized bool) {
 	go ipcClient.RunAutoReconnect(ctx)
 
 	backend := &agentUIBackend{
-		portable:   false,
-		store:      store,
-		ipcClient:  ipcClient,
-		sampler:    sysinfo.NewSampler(),
-		profile:    sysinfo.CollectProfile(),
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		wxTracker:  wxSummary,
+		serviceInstalled: true,
+		store:            store,
+		ipcClient:        ipcClient,
+		sampler:          sysinfo.NewSampler(),
+		profile:          sysinfo.CollectProfile(),
+		httpClient:       &http.Client{Timeout: 15 * time.Second},
+		wxTracker:        wxSummary,
 	}
 	liteCtrl := liteui.NewController(backend)
 
 	trayCtrl = tray.NewController(tray.Config{
-		AppName:        "PCManager",
-		WindowTitle:    "PCManager Agent",
-		WindowWidth:    520,
-		WindowHeight:   620,
-		MinWidth:       480,
-		MinHeight:      560,
-		InitialTheme:   store.Get().Theme,
-		StartMinimized: startMinimized,
-		PortableMode:   false,
+		AppName:          "PCManager",
+		WindowTitle:      "PCManager 企业电脑运维客户端",
+		WindowWidth:      tray.DefaultWindowWidth,
+		WindowHeight:     tray.DefaultWindowHeight,
+		MinWidth:         tray.DefaultMinWidth,
+		MinHeight:        tray.DefaultMinHeight,
+		InitialTheme:     store.Get().Theme,
+		StartMinimized:   startMinimized,
+		ServiceInstalled: true,
 	}, tray.Callbacks{
 		GetState: func() tray.State {
 			st := backend.GetStatus()
 			return tray.State{
-				Online:       st.Online,
-				Connecting:   st.Connecting,
-				PortableMode: false,
-				Hostname:     st.Hostname,
-				AssetCode:    st.MCMSAssetCode,
-				Version:      Version,
+				Online:           st.Online,
+				Connecting:       st.Connecting,
+				ServiceInstalled: st.ServiceInstalled,
+				Hostname:         st.Hostname,
+				AssetCode:        st.MCMSAssetCode,
+				Version:          Version,
 			}
 		},
 		CreateLiteContent: liteCtrl.Content,
@@ -243,18 +243,18 @@ func runTrayRole(store *config.Store, startMinimized bool) {
 	mygo.App.Run()
 }
 
-// ==================== 3. 单进程便携模式 (默认双击/未安装态) ====================
+// ==================== 3. 独立桌面模式 (未安装服务默认双击运行) ====================
 
-func runPortableRole(store *config.Store, startMinimized bool) {
+func runStandaloneRole(store *config.Store, startMinimized bool) {
 	var trayCtrl *tray.Controller
-	guard, acquired, err := tray.AcquireSingleInstance("PCManagerAgentPortable", 2*time.Second, func() {
+	guard, acquired, err := tray.AcquireSingleInstance("PCManagerAgentStandalone", 2*time.Second, func() {
 		if trayCtrl != nil {
 			trayCtrl.ShowOrCreateWindow()
 		}
 	})
 	if !acquired {
 		if err != nil {
-			logger.Warn("portable", "唤醒已有便携实例失败: %v", err)
+			logger.Warn("standalone", "唤醒已有客户端实例失败: %v", err)
 		}
 		return
 	}
@@ -296,37 +296,38 @@ func runPortableRole(store *config.Store, startMinimized bool) {
 		_ = tunClient.Run(ctx)
 	}()
 
+	svcInstalled := servicehost.IsServiceRegistered()
 	backend := &agentUIBackend{
-		portable:   true,
-		store:      store,
-		tunClient:  tunClient,
-		sampler:    sampler,
-		profile:    profile,
-		httpClient: httpClient,
-		wxTracker:  wxSummary,
+		serviceInstalled: svcInstalled,
+		store:            store,
+		tunClient:        tunClient,
+		sampler:          sampler,
+		profile:          profile,
+		httpClient:       httpClient,
+		wxTracker:        wxSummary,
 	}
 	liteCtrl := liteui.NewController(backend)
 
 	trayCtrl = tray.NewController(tray.Config{
-		AppName:        "PCManager",
-		WindowTitle:    "PCManager Agent (便携模式)",
-		WindowWidth:    520,
-		WindowHeight:   620,
-		MinWidth:       480,
-		MinHeight:      560,
-		InitialTheme:   store.Get().Theme,
-		StartMinimized: startMinimized,
-		PortableMode:   true,
+		AppName:          "PCManager",
+		WindowTitle:      "PCManager 企业电脑运维客户端",
+		WindowWidth:      tray.DefaultWindowWidth,
+		WindowHeight:     tray.DefaultWindowHeight,
+		MinWidth:         tray.DefaultMinWidth,
+		MinHeight:        tray.DefaultMinHeight,
+		InitialTheme:     store.Get().Theme,
+		StartMinimized:   startMinimized,
+		ServiceInstalled: svcInstalled,
 	}, tray.Callbacks{
 		GetState: func() tray.State {
 			st := backend.GetStatus()
 			return tray.State{
-				Online:       st.Online,
-				Connecting:   st.Connecting,
-				PortableMode: true,
-				Hostname:     st.Hostname,
-				AssetCode:    st.MCMSAssetCode,
-				Version:      Version,
+				Online:           st.Online,
+				Connecting:       st.Connecting,
+				ServiceInstalled: st.ServiceInstalled,
+				Hostname:         st.Hostname,
+				AssetCode:        st.MCMSAssetCode,
+				Version:          Version,
 			}
 		},
 		CreateLiteContent: liteCtrl.Content,
@@ -338,6 +339,14 @@ func runPortableRole(store *config.Store, startMinimized bool) {
 		},
 		OnOpenToolbox: func() {
 			liteCtrl.OpenToolbox()
+		},
+		OnInstallService: func() {
+			if err := backend.InstallBackgroundService(context.Background()); err != nil {
+				liteCtrl.ShowToast(liteui.ToastError, "安装后台服务失败："+err.Error())
+				return
+			}
+			liteCtrl.RefreshAsync()
+			liteCtrl.ShowToast(liteui.ToastSuccess, "PCManagerService 后台服务已安装并启动守护")
 		},
 		OnSyncNow: func() {
 			_, _ = backend.SyncNow(context.Background())
@@ -384,12 +393,12 @@ func startUIStatusTicker(ctx context.Context, liteCtrl *liteui.Controller, trayC
 				st := backend.GetStatus()
 				if trayCtrl != nil {
 					trayCtrl.RefreshState(tray.State{
-						Online:       st.Online,
-						Connecting:   st.Connecting,
-						PortableMode: st.PortableMode,
-						Hostname:     st.Hostname,
-						AssetCode:    st.MCMSAssetCode,
-						Version:      Version,
+						Online:           st.Online,
+						Connecting:       st.Connecting,
+						ServiceInstalled: st.ServiceInstalled,
+						Hostname:         st.Hostname,
+						AssetCode:        st.MCMSAssetCode,
+						Version:          Version,
 					})
 				}
 				if liteCtrl != nil && liteCtrl.HasBoundWindow() {
@@ -905,7 +914,7 @@ func buildStatusSnapshot(
 	tunClient *tunnel.Client,
 	sampler *sysinfo.Sampler,
 	profile sysinfo.HardwareProfile,
-	portable bool,
+	serviceInstalled bool,
 	serviceRunning bool,
 	wxTracker *wxArchiveTracker,
 ) liteui.StatusSnapshot {
@@ -915,26 +924,27 @@ func buildStatusSnapshot(
 		tStatus = tunClient.Status()
 	}
 	return liteui.StatusSnapshot{
-		PortableMode:    portable,
-		ServiceRunning:  serviceRunning,
-		Online:          tStatus.State == tunnel.StateOnline,
-		Connecting:      tStatus.State == tunnel.StateConnecting,
-		Hostname:        profile.Hostname,
-		HardwareUUID:    profile.HardwareUUID,
-		DeviceID:        cfg.DeviceID,
-		MCMSAssetCode:   cfg.MCMSAssetCode,
-		GroupName:       cfg.GroupName,
-		ServerURL:       cfg.ServerURL,
-		EnrollmentToken: cfg.EnrollmentToken,
-		RTTMs:           tStatus.RTTMs,
-		Version:         Version,
-		LastError:       tStatus.LastError,
-		DefaultPassword: cfg.IsUsingDefaultPassword(),
-		KMSServer:       cfg.KMSServer,
-		BackupDest:      cfg.BackupDestination,
-		MigrationDest:   cfg.MigrationDestination,
-		Metrics:         sampler.Sample(),
-		WeChat:          wxTracker.Snapshot(),
+		ServiceInstalled: serviceInstalled,
+		ServiceRunning:   serviceRunning,
+		Online:           tStatus.State == tunnel.StateOnline,
+		Connecting:       tStatus.State == tunnel.StateConnecting,
+		Hostname:         profile.Hostname,
+		HardwareUUID:     profile.HardwareUUID,
+		DeviceID:         cfg.DeviceID,
+		MCMSAssetCode:    cfg.MCMSAssetCode,
+		GroupName:        cfg.GroupName,
+		ServerURL:        cfg.ServerURL,
+		EnrollmentToken:  cfg.EnrollmentToken,
+		RTTMs:            tStatus.RTTMs,
+		Version:          Version,
+		LastError:        tStatus.LastError,
+		DefaultPassword:  cfg.IsUsingDefaultPassword(),
+		KMSServer:        cfg.KMSServer,
+		BackupDest:       cfg.BackupDestination,
+		MigrationDest:    cfg.MigrationDestination,
+		Profile:          profile,
+		Metrics:          sampler.Sample(),
+		WeChat:           wxTracker.Snapshot(),
 	}
 }
 
@@ -1001,31 +1011,44 @@ func (b *ipcRemoteBanner) SetVisible(visible bool) {
 // ==================== LiteUI Backend 实现 ====================
 
 type agentUIBackend struct {
-	portable   bool
-	store      *config.Store
-	tunClient  *tunnel.Client
-	ipcClient  *ipc.Client
-	trayCtrl   *tray.Controller
-	sampler    *sysinfo.Sampler
-	profile    sysinfo.HardwareProfile
-	httpClient *http.Client
-	wxTracker  *wxArchiveTracker
+	mu               sync.RWMutex
+	serviceInstalled bool
+	store            *config.Store
+	tunClient        *tunnel.Client
+	ipcClient        *ipc.Client
+	trayCtrl         *tray.Controller
+	sampler          *sysinfo.Sampler
+	profile          sysinfo.HardwareProfile
+	httpClient       *http.Client
+	wxTracker        *wxArchiveTracker
+}
+
+func (b *agentUIBackend) isServiceInstalled() bool {
+	b.mu.RLock()
+	v := b.serviceInstalled
+	b.mu.RUnlock()
+	return v
 }
 
 func (b *agentUIBackend) GetStatus() liteui.StatusSnapshot {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	svcInstalled := b.isServiceInstalled()
+	if svcInstalled && b.ipcClient != nil && b.ipcClient.Connected() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		raw, err := b.ipcClient.CallService(ctx, ipc.ActionGetStatus, nil)
 		cancel()
 		if err == nil {
 			var snap liteui.StatusSnapshot
 			if json.Unmarshal(raw, &snap) == nil {
+				snap.ServiceInstalled = true
+				if snap.Profile.HardwareUUID == "" {
+					snap.Profile = b.profile
+				}
 				snap.WeChat = b.wxTracker.Snapshot()
 				return snap
 			}
 		}
 	}
-	return buildStatusSnapshot(b.store, b.tunClient, b.sampler, b.profile, b.portable, !b.portable && b.ipcClient != nil && b.ipcClient.Connected(), b.wxTracker)
+	return buildStatusSnapshot(b.store, b.tunClient, b.sampler, b.profile, svcInstalled, svcInstalled && b.ipcClient != nil && b.ipcClient.Connected(), b.wxTracker)
 }
 
 func (b *agentUIBackend) GetTheme() string { return b.store.Get().Theme }
@@ -1041,8 +1064,45 @@ func (b *agentUIBackend) SetTheme(theme string) error {
 	return err
 }
 
+func (b *agentUIBackend) CopyDiagnosticSummary() error {
+	st := b.GetStatus()
+	summary := sysinfo.FormatDiagnosticSummary(
+		st.Profile,
+		st.Metrics,
+		st.MCMSAssetCode,
+		st.GroupName,
+		st.PublicIP,
+		st.ServerURL,
+		st.Version,
+		st.ServiceInstalled,
+	)
+	return sysinfo.WriteClipboardText(summary)
+}
+
+func (b *agentUIBackend) InstallBackgroundService(_ context.Context) error {
+	cfg := b.store.Get()
+	if err := servicehost.InstallServiceElevated(cfg.ServerURL, cfg.EnrollmentToken, buildDefaults()); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.serviceInstalled = servicehost.IsServiceRegistered() || true
+	b.mu.Unlock()
+	if b.trayCtrl != nil {
+		st := b.GetStatus()
+		b.trayCtrl.RefreshState(tray.State{
+			Online:           st.Online,
+			Connecting:       st.Connecting,
+			ServiceInstalled: st.ServiceInstalled,
+			Hostname:         st.Hostname,
+			AssetCode:        st.MCMSAssetCode,
+			Version:          Version,
+		})
+	}
+	return nil
+}
+
 func (b *agentUIBackend) SyncNow(ctx context.Context) (string, error) {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	if b.isServiceInstalled() && b.ipcClient != nil && b.ipcClient.Connected() {
 		raw, err := b.ipcClient.CallService(ctx, ipc.ActionSyncNow, nil)
 		if err != nil {
 			return "", err
@@ -1063,7 +1123,7 @@ func (b *agentUIBackend) SyncNow(ctx context.Context) (string, error) {
 }
 
 func (b *agentUIBackend) CheckUpdate(ctx context.Context) (string, error) {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	if b.isServiceInstalled() && b.ipcClient != nil && b.ipcClient.Connected() {
 		raw, err := b.ipcClient.CallService(ctx, ipc.ActionCheckUpdate, nil)
 		if err != nil {
 			return "", err
@@ -1091,7 +1151,7 @@ func (b *agentUIBackend) MinimizeToTray() {
 }
 
 func (b *agentUIBackend) VerifyAdminPassword(password string) bool {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	if b.isServiceInstalled() && b.ipcClient != nil && b.ipcClient.Connected() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		raw, err := b.ipcClient.CallService(ctx, ipc.ActionVerifyPassword, map[string]string{"password": password})
 		cancel()
@@ -1109,7 +1169,7 @@ func (b *agentUIBackend) VerifyAdminPassword(password string) bool {
 }
 
 func (b *agentUIBackend) ChangeAdminPassword(oldPassword, newPassword string) error {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	if b.isServiceInstalled() && b.ipcClient != nil && b.ipcClient.Connected() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_, err := b.ipcClient.CallService(ctx, ipc.ActionChangePassword, map[string]string{
@@ -1186,7 +1246,7 @@ func (b *agentUIBackend) PingHostOnce(host string) (float64, string, error) {
 }
 
 func (b *agentUIBackend) SaveServerConfig(serverURL, token string) error {
-	if !b.portable && b.ipcClient != nil && b.ipcClient.Connected() {
+	if b.isServiceInstalled() && b.ipcClient != nil && b.ipcClient.Connected() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_, err := b.ipcClient.CallService(ctx, ipc.ActionUpdateServerConfig, map[string]string{

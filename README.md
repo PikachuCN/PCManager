@@ -10,7 +10,7 @@
 
 [![Go Server](https://img.shields.io/badge/Server-Go%201.24%20(23.25%20MB%20Single%20Binary)-00ADD8?logo=go)](server/)
 [![Web Console](https://img.shields.io/badge/Console-Ant%20Design%20Pro%20V6-1677FF?logo=antdesign)](web/)
-[![Windows Client](https://img.shields.io/badge/Client-Go%20%2B%20MyGo%20GPU%20(18.9%20MB%20%C2%B7%200%20WebView2)-0078D4?logo=windows)](client/)
+[![Windows Client](https://img.shields.io/badge/Client-Go%20%2B%20MyGo%20GPU%20(13.9%20MB%20%C2%B7%200%20SQLite%20%C2%B7%200%20WebView2)-0078D4?logo=windows)](client/)
 [![Multi-DB](https://img.shields.io/badge/Database-SQLite%20%7C%20PostgreSQL%20%7C%20MySQL-336791)](deploy/config.example.yaml)
 [![Auto OTA](https://img.shields.io/badge/Auto%20OTA-PikachuCN%2FPCManager-181717?logo=github)](docs/USER_MANUAL.md)
 
@@ -22,11 +22,11 @@
 
 ## ✨ 为什么选择 PCManager？
 
-**PCManager** 采用 **Go 单二进制一体化服务端（`embed.FS` 内嵌 Ant Design Pro V6 前端，实测 ~23.25 MB）+ Go & MyGo 纯 GPU 原生绘制 Windows 客户端（实测 ~18.90 MB，零 WebView2）** 全栈架构，专为数十至数千台企业办公电脑打造——彻底摆脱 `.NET` 大体积运行时与 `WebView2` 多进程内存膨胀，兼顾**极低常驻内存、免 UAC 静默自升级、可视化设备墙巡检、合规透明远程协助、微信 3.x/4.x 只读数字资产分析与 MCMS V5 固定资产对账**：
+**PCManager** 采用 **Go 单二进制一体化服务端（`embed.FS` 内嵌 Ant Design Pro V6 前端，实测 ~23.25 MB）+ Go & MyGo 纯 GPU 原生绘制 Windows 客户端（实测 `amd64` ~13.92 MB / `arm64` ~12.56 MB，零 SQLite、零 GORM、零 WebView2，内嵌多尺寸 PE 品牌图标）** 全栈架构，专为数十至数千台企业办公电脑打造——彻底摆脱 `.NET` 大体积运行时与 `WebView2` 多进程内存膨胀，兼顾**极低常驻内存、免 UAC 静默自升级、950×550 维修级硬件配置看板、可视化设备墙巡检、合规透明远程协助、微信 3.x/4.x 只读数字资产分析与 MCMS V5 固定资产对账**：
 
 | 核心维度 | 传统方案 (`.NET WinForms` + HTTP 轮询) | **PCManager (Go 全栈 + MyGo 纯 GPU)** | 实测工程收益 |
 | :--- | :--- | :--- | :--- |
-| **客户端内存与体积** | 自包含 ~50 MB，常驻 65~110 MB | **18.90 MB 纯 Go + `mygo/ui` 原生 GPU（零 WebView2）**，便携静默常驻 **~25.8 MB**（双角色拆分态更低） | 内存与体积大幅压降，关闭窗口自动 `ClearDetachedCache` 释放 GPU 缓存 |
+| **客户端内存与体积** | 自包含 ~50 MB，常驻 65~110 MB | **`13.92 MB` (`amd64`) / `12.56 MB` (`arm64`) 纯 Go + `mygo/ui` 原生 GPU（零 SQLite/GORM/WebView2）**，静默常驻 **~25.1 MB**（双角色拆分态更低） | 体积较初版再降 34.5%，内嵌 PE `.rsrc` 品牌图标，关闭窗口自动 `ClearDetachedCache` 释放 GPU 缓存 |
 | **保活与免 UAC 升级** | 仅开机启动项，覆盖 `Program Files` 易弹 UAC | **单 `exe` 双角色（`SCM 系统服务` + `桌面托盘`）**，被杀 3s 拉起，系统服务原子替换 + `.old.exe` 失败回滚 | **开机未登录即在线**，100% 免弹窗静默升级防变砖 |
 | **通信隧道模型** | 20 秒 HTTP 轮询 + 独立 SignalR | **`PC-Tunnel`（`Smux v2 over WebSocket`）单连接多路复用** + 一机一密 `DeviceSecret` | 指令毫秒级下发，客户端无需开放入站端口 |
 | **仿真 PC 设备墙** | 简单列表页，缺按需缩略图池与降级屏 | **16:10 仿真现代显示器矩阵**：有画面渲染高清缩略图（~32 KB JPEG），锁屏/无图优雅降级数字信息屏 | 平时 **0% 截屏 CPU 开销**，一键抓拍全墙与深色机房大屏 |
@@ -55,13 +55,14 @@
 
 ---
 
-### 3. Go + MyGo 纯 GPU 精简客户端与口令保护 IT 运维工具箱
+### 3. Go + MyGo 纯 GPU `950×550` 宽屏配置看板与 IT 运维工具箱
 
-客户端完全基于 `github.com/egoist/mygo` (`mygo/ui`) 原生 GPU 绘制，**零 WebView2、零 Emoji**，采用 Linear/Apple 克制深浅双色体系与单 `exe` 双角色架构：
-- **极简状态主屏**：展示连接状态、机器名/MCMS 资产号（`ZC-xxxx`）、服务端延迟、CPU/内存/C 盘迷你水表、微信归档状态与「立即同步 / 检查更新 / IT 运维工具箱」快捷入口；关闭窗口立即销毁句柄并释放 GPU 缓存；
-- **PBKDF2 口令解锁 IT 运维工具箱**（未安装便携态免密直开，安装态受本地口令保护）：集成 **U 盘自包含完整备份与非破坏还原**、**C 盘桌面/文档/微信 3.x&4.x 目录安全迁移**、**Windows KMS 合规激活与 ANSI/GBK 精准解码**、**Win32 `iphlpapi` 免提权 ICMP 测速折线图** 与 **服务器配置/环形日志**。
+客户端完全基于 `github.com/egoist/mygo` (`mygo/ui`) 原生 GPU 绘制，**零 SQLite/GORM、零 WebView2、零 Emoji**（启用 `-tags "mygo_nowebview,mygo_noinspector,mygo_nodownload"` 裁剪后 `amd64` 仅 **13.92 MB**、`arm64` 仅 **12.56 MB**），内嵌 16~256 多尺寸 PE `.rsrc` 品牌图标与 `PerMonitorV2` 高分屏清单：
+- **直观服务态与「一键安装后台服务」**：彻底摒弃易误解的旧称谓，统一展示 **「未安装服务」**（琥珀色）与 **「服务守护中」**（翠绿色）状态徽章；未安装服务时直接双击运行即可免密查看配置与使用运维工具，点击左侧底部 **「一键安装后台服务」** 即可通过 Win32 UAC 提权安装至 `%ProgramFiles%\PCManager`、继承当前服务器配置并启动开机保活服务；
+- **`950×550` 宽屏双栏硬件配置看板**：左侧 `192px` 导航栏 + 右侧双列宽屏主看板，首屏一眼看清 CPU、主板/整机型号与 BIOS、序列号 SN/硬件 UUID、独立/集成显卡 GPU、物理内存、全盘分区（C/D/E... 卷标、文件系统与低空间高亮）、系统版本/开机运行时长、网卡 MAC/内外网 IP 及微信归档摘要，支持 **「一键复制配置单」** 写入系统剪贴板；
+- **PBKDF2 口令保护 IT 运维工具箱**（未安装服务时免口令直开，已安装系统服务态下受本地口令保护）：宽屏双列排布 **U 盘自包含完整备份与非破坏还原**、**C 盘桌面/文档/微信 3.x&4.x 目录安全迁移**、**Windows KMS 合规激活与 ANSI/GBK 精准解码**、**Win32 `iphlpapi` 免提权 ICMP 测速折线图** 与 **服务与连接配置/环形日志**。
 
-![Go + MyGo 纯 GPU 精简状态主屏与 IT 运维工具箱双态实机图](docs/images/client-lite-ui.png)
+![Go + MyGo 纯 GPU 950×550 宽屏硬件配置看板与 IT 运维工具箱实机图](docs/images/client-lite-ui.png)
 
 ---
 
@@ -101,7 +102,7 @@
 
 ### 8. 微信 3.x / 4.x 只读数字资产库与全公司客户撞单分析
 
-- **全程只读与 `AES-256-GCM` 密钥托管**：纯 Go 无 CGO SQLCipher-4 分页只读解密，绝不注入 DLL、绝不修改微信数据库；数据库解密密钥统一经 `AES-256-GCM`（`enc:v1:`）加密落库，二次同步优先复用服务端缓存密钥首页校验（~0.5s 免扫内存）；
+- **全程只读、零 SQLite 外部库与 `AES-256-GCM` 密钥托管**：纯 Go 标准库 SQLite3 B-Tree 只读页解析器（支持 4096B 页与溢出页链）配合纯 Go SQLCipher-4 解密，无需引入任何 SQLite/GORM 引擎，绝不注入 DLL、绝不修改微信数据库；数据库解密密钥统一经 `AES-256-GCM`（`enc:v1:`）加密落库，二次同步优先复用服务端缓存密钥首页校验（~0.5s 免扫内存）；
 - **原始 `wxId` 全公司去重与撞单高亮**：始终以不可变微信原始 ID（兼容早期非 `wxid_` 自定义原始号）去重并实时计算 `SalesCount`，一键筛选被多个销售重复添加的 **撞单 VIP 客户** 并排对比备注与标签，且管理等级/标签绝不被自动同步覆盖；
 - **按需聊天与媒体/语音 + CRM 兼容**：按指定客户增量拉取 64 位应用消息（转账/红包/文件/链接/引用），按需提取单字节 XOR 原图与 `media_0.db` SILK 语音，完整兼容 `/api/crm/*` 增量同步接口与可选 AI 概览。
 
@@ -122,9 +123,9 @@
 
 ```mermaid
 flowchart TB
-    subgraph Client["Windows PC 客户端 (Go + MyGo 纯 GPU · 单 exe 双角色)"]
+    subgraph Client["Windows PC 客户端 (Go + MyGo 纯 GPU · 13.92 MB · 零 SQLite/WebView2)"]
         SVC["PCManagerService (Session 0 系统服务 ~7MB)<br/>开机在线 · Smux v2 隧道 · 3s 守护托盘 · 免 UAC 原子 OTA & 回滚"]
-        TRAY["PCManager Tray & LiteUI (用户桌面会话 ~12MB)<br/>Win32 托盘 · mygo/ui 极简主屏 + 口令解锁 IT 工具箱<br/>多屏抓拍 · 实时远控与穿透警示条 · 微信 3.x/4.x 只读提取"]
+        TRAY["PCManager Tray & LiteUI (用户桌面会话 ~12MB)<br/>Win32 托盘 · 950×550 宽屏硬件配置看板 + IT 运维工具箱<br/>多屏抓拍 · 实时远控与穿透警示条 · 纯 Go B-Tree 微信只读提取"]
         SVC <-->|"Named Pipe IPC (\\\\.\\pipe\\PCManagerAgentIPC)"| TRAY
     end
 
@@ -194,6 +195,8 @@ chmod +x ./scripts/build-all.sh
 
 ## 💻 Windows 客户端双轨打包与 Ed25519 签名
 
+构建脚本自动启用纯 GPU 裁剪标签 `-tags "mygo_nowebview,mygo_noinspector,mygo_nodownload"` 并链接多尺寸 PE `.rsrc` 品牌图标资源（`rsrc_windows_{amd64,arm64}.syso`），产出 `amd64` ~13.92 MB / `arm64` ~12.56 MB 单文件：
+
 ```powershell
 # 1. 交互式向导（自动记忆 ServerUrl/EnrollmentToken 至受 .gitignore 保护的 .client-build.local.json）
 .\scripts\build-client.ps1
@@ -249,7 +252,7 @@ irm "https://pcm.example.com/api/v1/provision/install.ps1?token=PCM-DEFAULT-ENRO
 ```text
 PCManager/
 ├── server/                     # Go 1.24+ 一体化服务端 (CGO_ENABLED=0, GORM 三库, RBAC, Smux v2, 微信资产, Auto-OTA, MCMS)
-├── client/                     # Go + MyGo 纯 GPU Windows 客户端 (零 WebView2/零 Emoji, 双角色强保活, 运维工具箱, 只读采集)
+├── client/                     # Go + MyGo 纯 GPU Windows 客户端 (13.9 MB, 零 SQLite/WebView2/Emoji, 950×550 硬件看板与运维箱)
 ├── web/                        # Ant Design Pro V6 管理后台 (16:10 仿真 PC 设备墙, 实时远程桌面, 微信资产中心, OTA & RBAC)
 ├── deploy/                     # config.example.yaml, Nginx HTTPS/WebSocket 反代模板, Linux systemd 守护单元
 ├── scripts/                    # 全栈构建 (build-all.*), 客户端双轨打包 (build-client.ps1), Ed25519 密钥生成 (generate-ota-keys.*)

@@ -2,6 +2,7 @@ package liteui
 
 import (
 	"context"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,8 @@ type fakeBackend struct {
 	password     string
 	syncCalls    int
 	updateCalls  int
+	copyCalls    int
+	installCalls int
 	minCalls     int
 	savedServer  string
 	savedToken   string
@@ -30,25 +33,46 @@ type fakeBackend struct {
 	logs         []string
 }
 
-func newFakeBackend(portable bool) *fakeBackend {
+func newFakeBackend(serviceInstalled bool) *fakeBackend {
 	return &fakeBackend{
 		theme:    "dark",
 		password: "admin123",
 		status: StatusSnapshot{
-			PortableMode:    portable,
-			ServiceRunning:  !portable,
-			Online:          true,
-			Hostname:        "OFFICE-PC-01",
-			HardwareUUID:    "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
-			MCMSAssetCode:   "ZC-2026001",
-			GroupName:       "研发中心",
-			ServerURL:       "https://pc.example.com",
-			EnrollmentToken: "TOK-1",
-			RTTMs:           12,
-			PublicIP:        "203.0.113.10",
-			Version:         "v1.0.0",
-			DefaultPassword: true,
-			KMSServer:       "kms.03k.org",
+			ServiceInstalled: serviceInstalled,
+			ServiceRunning:   serviceInstalled,
+			Online:           true,
+			Hostname:         "OFFICE-PC-01",
+			HardwareUUID:     "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
+			MCMSAssetCode:    "ZC-2026001",
+			GroupName:        "研发中心",
+			ServerURL:        "https://pc.example.com",
+			EnrollmentToken:  "TOK-1",
+			RTTMs:            12,
+			PublicIP:         "203.0.113.10",
+			Version:          "v1.0.0",
+			DefaultPassword:  true,
+			KMSServer:        "kms.03k.org",
+			Profile: sysinfo.HardwareProfile{
+				HardwareUUID:   "aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee",
+				Hostname:       "OFFICE-PC-01",
+				Username:       "alice",
+				OSVersion:      "Windows 11 Pro 24H2 (Build 26100)",
+				Arch:           "amd64",
+				Manufacturer:   "DELL",
+				ProductModel:   "OptiPlex 7010",
+				BoardVendor:    "DELL",
+				BoardModel:     "0ABC12",
+				BIOSVersion:    "1.14.0",
+				CPUModel:       "Intel Core i7-13700",
+				CPUCores:       16,
+				LogicalCPUs:    24,
+				GPUModels:      []string{"Intel UHD Graphics 770"},
+				TotalMemoryMB:  16384,
+				NetworkAdapter: "Intel Ethernet I219-LM",
+				LocalIP:        "192.168.10.25",
+				MACAddress:     "AA:BB:CC:DD:EE:FF",
+				SerialNumber:   "ST-7010-XYZ",
+			},
 			Metrics: sysinfo.Metrics{
 				CPUPercent:    24.5,
 				MemoryPercent: 52.0,
@@ -57,7 +81,12 @@ func newFakeBackend(portable bool) *fakeBackend {
 				DiskCPercent:  61.0,
 				DiskCFreeGB:   180.0,
 				DiskCTotalGB:  465.0,
+				UptimeSeconds: 185400,
 				LocalIP:       "192.168.10.25",
+				Disks: []sysinfo.DiskVolume{
+					{Drive: `C:\`, Label: "系统", FileSystem: "NTFS", TotalGB: 465.0, FreeGB: 180.0, UsedGB: 285.0, UsedPercent: 61.3},
+					{Drive: `D:\`, Label: "工作资料", FileSystem: "NTFS", TotalGB: 1000.0, FreeGB: 140.0, UsedGB: 860.0, UsedPercent: 86.0},
+				},
 			},
 			WeChat: wechat.ArchiveSummary{
 				DetectedInstalls: []wechat.Install{{Key: "WeChat4", DisplayName: "微信 4.x", Version: 4}},
@@ -97,6 +126,20 @@ func (f *fakeBackend) CheckUpdate(context.Context) (string, error) {
 	f.updateCalls++
 	f.mu.Unlock()
 	return "已是最新版本", nil
+}
+func (f *fakeBackend) CopyDiagnosticSummary() error {
+	f.mu.Lock()
+	f.copyCalls++
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeBackend) InstallBackgroundService(context.Context) error {
+	f.mu.Lock()
+	f.installCalls++
+	f.status.ServiceInstalled = true
+	f.status.ServiceRunning = true
+	f.mu.Unlock()
+	return nil
 }
 func (f *fakeBackend) MinimizeToTray() {
 	f.mu.Lock()
@@ -170,17 +213,21 @@ func newSyncController(fb *fakeBackend) *Controller {
 	return c
 }
 
-func TestHeadlessLiteUIHomeToolboxPasswordAndCacheRelease(t *testing.T) {
-	fb := newFakeBackend(false) // 安装态（工具箱受口令保护）
+func TestHeadlessWidescreenHomeToolboxPasswordAndCacheRelease(t *testing.T) {
+	fb := newFakeBackend(true) // 服务守护态（点击 IT 工具需验证口令）
 	ctrl := newSyncController(fb)
 	ctrl.BindWindow(func() {})
 
-	tt := ui.NewTester(ctrl.view, 520, 620)
-	tt.SetTitleBar(ui.TitleBar{Height: 38, Right: 10})
+	tt := ui.NewTester(ctrl.view, 950, 550)
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Right: 12})
 	tt.SetDark(true)
 	tt.Frame()
+	maybeSavePreview(t, tt, "home_dark_service.png")
 
-	// 1. 主屏快捷操作：立即同步 / 检查更新 / 切换深浅主题
+	// 1. 宽屏首页快捷操作：一键复制配置单 / 立即同步 / 检查更新 / 切换深浅主题
+	if err := tt.Click("一键复制配置单"); err != nil {
+		t.Fatalf("点击一键复制配置单失败: %v", err)
+	}
 	if err := tt.Click("立即同步"); err != nil {
 		t.Fatalf("点击立即同步失败: %v", err)
 	}
@@ -190,17 +237,21 @@ func TestHeadlessLiteUIHomeToolboxPasswordAndCacheRelease(t *testing.T) {
 	if err := tt.Click("切换深浅主题"); err != nil {
 		t.Fatalf("切换主题失败: %v", err)
 	}
-	if fb.syncCalls != 1 || fb.updateCalls != 1 || fb.GetTheme() != "light" {
-		t.Fatalf("主屏动作未生效: sync=%d upd=%d theme=%s", fb.syncCalls, fb.updateCalls, fb.GetTheme())
+	tt.SetDark(false)
+	tt.Frame()
+	maybeSavePreview(t, tt, "home_light_service.png")
+	tt.SetDark(true)
+	if fb.copyCalls != 1 || fb.syncCalls != 1 || fb.updateCalls != 1 || fb.GetTheme() != "light" {
+		t.Fatalf("主屏动作未生效: copy=%d sync=%d upd=%d theme=%s", fb.copyCalls, fb.syncCalls, fb.updateCalls, fb.GetTheme())
 	}
 
-	// 2. 进入 IT 运维工具箱 -> 安装态下先展示口令门禁
-	if err := tt.Click("IT 运维工具箱"); err != nil {
-		t.Fatalf("进入工具箱失败: %v", err)
+	// 2. 点击左侧导航进入「备份与还原」-> 服务守护态下先展示口令门禁
+	if err := tt.Click("导航-备份与还原"); err != nil {
+		t.Fatalf("点击侧边栏导航失败: %v", err)
 	}
 	tt.Frame()
 	if ctrl.snapshot().toolboxUnlocked {
-		t.Fatal("安装态未验证口令不应解锁工具箱")
+		t.Fatal("服务守护态未验证口令不应解锁工具区")
 	}
 
 	// 错误口令被拒绝
@@ -212,13 +263,13 @@ func TestHeadlessLiteUIHomeToolboxPasswordAndCacheRelease(t *testing.T) {
 		t.Fatal("错误口令不应解锁")
 	}
 
-	// 正确默认口令解锁并依次渲染全部 5 个工具标签页（含原生 GPU 折线图）
+	// 正确口令解锁并依次验证全部 5 项工具与原生 GPU 折线图
 	ctrl.passwordInput = "admin123"
 	if err := tt.Click("解锁工具箱"); err != nil {
 		t.Fatalf("正确口令解锁失败: %v", err)
 	}
 	if !ctrl.snapshot().toolboxUnlocked {
-		t.Fatal("正确口令后工具箱应已解锁")
+		t.Fatal("正确口令后工具区应已解锁")
 	}
 
 	tt.Frame()
@@ -229,24 +280,28 @@ func TestHeadlessLiteUIHomeToolboxPasswordAndCacheRelease(t *testing.T) {
 		t.Fatalf("空间预估结果缺失: %+v", ctrl.snapshot().backupAnalysis)
 	}
 
-	for _, tabLabel := range []string{"工具标签-目录迁移", "工具标签-系统激活", "工具标签-网络诊断", "工具标签-服务器配置"} {
-		if err := tt.Click(tabLabel); err != nil {
-			t.Fatalf("切换标签 %s 失败: %v", tabLabel, err)
+	for _, navLabel := range []string{"导航-目录迁移", "导航-系统激活", "导航-网络诊断", "导航-服务器配置"} {
+		if err := tt.Click(navLabel); err != nil {
+			t.Fatalf("切换左侧导航 %s 失败: %v", navLabel, err)
 		}
 		tt.Frame()
 	}
 
-	// 填充几组 Ping 样本验证 GPU 折线图无头渲染不 panic
-	ctrl.SelectTab(TabNetDiag)
+	// 验证宽幅网络诊断 GPU 折线图无头渲染正常
+	ctrl.SelectNav(NavNetDiag)
+	ctrl.pingTracker.Record(true, 11.4, "")
+	ctrl.pingTracker.Record(true, 14.8, "")
 	ctrl.pingTracker.Record(true, 12.5, "")
 	ctrl.pingTracker.Record(false, 0, "timeout")
 	ctrl.pingTracker.Record(true, 18.2, "")
+	ctrl.pingTracker.Record(true, 13.6, "")
 	tt.Frame()
-	if img := tt.Image(); img == nil || img.Bounds().Dx() != 520 || img.Bounds().Dy() != 620 {
-		t.Fatalf("无头渲染图像尺寸异常: %v", img)
+	maybeSavePreview(t, tt, "netdiag_light.png")
+	if img := tt.Image(); img == nil || img.Bounds().Dx() != 950 || img.Bounds().Dy() != 550 {
+		t.Fatalf("950x550 无头渲染图像尺寸异常: %v", img)
 	}
 
-	// 3. 验证 ClearDetachedCache：窗口绑定态为安全 no-op；解绑后释放缓存并重新锁定安装态工具箱
+	// 3. 验证 ClearDetachedCache：窗口绑定态 no-op；解绑后释放缓存并重新锁定服务守护态工具区
 	ctrl.ClearDetachedCache()
 	if ctrl.snapshot().backupAnalysis == nil {
 		t.Fatal("窗口仍绑定时 ClearDetachedCache 不应清空缓存")
@@ -259,11 +314,36 @@ func TestHeadlessLiteUIHomeToolboxPasswordAndCacheRelease(t *testing.T) {
 		t.Fatalf("解绑后 ClearDetachedCache 未释放缓存切片: %+v", snap)
 	}
 	if snap.toolboxUnlocked {
-		t.Fatal("安装态关闭窗口释放后应重新锁定工具箱口令保护")
+		t.Fatal("服务守护态关闭窗口释放后应重新锁定工具口令保护")
 	}
 }
 
-func TestZeroEmojiRedlineAcrossLiteUISources(t *testing.T) {
+func TestUninstalledModeOneClickServiceInstall(t *testing.T) {
+	fb := newFakeBackend(false) // 未安装服务态
+	ctrl := newSyncController(fb)
+	ctrl.BindWindow(func() {})
+
+	tt := ui.NewTester(ctrl.view, 950, 550)
+	tt.SetTitleBar(ui.TitleBar{Height: 38, Right: 12})
+	tt.Frame()
+
+	// 未安装服务态下 IT 工具直接可用，同时侧边栏底部显示「一键安装后台服务」
+	maybeSavePreview(t, tt, "home_dark_uninstalled.png")
+	if !ctrl.snapshot().toolboxUnlocked {
+		t.Fatal("未安装服务态下工具区应免锁直接可用")
+	}
+	if err := tt.Click("一键安装后台服务"); err != nil {
+		t.Fatalf("点击一键安装后台服务失败: %v", err)
+	}
+	if fb.installCalls != 1 {
+		t.Fatalf("未触发 InstallBackgroundService: calls=%d", fb.installCalls)
+	}
+	if !ctrl.snapshot().status.ServiceInstalled {
+		t.Fatal("安装后台服务后状态应实时刷新为 ServiceInstalled=true")
+	}
+}
+
+func TestZeroEmojiAndZeroPortableWordingAcrossLiteUISources(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -276,10 +356,33 @@ func TestZeroEmojiRedlineAcrossLiteUISources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, r := range string(raw) {
+		text := string(raw)
+		for _, r := range text {
 			if (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
 				t.Fatalf("违反零 Emoji 红线：文件 %s 包含字符 U+%04X", f, r)
 			}
 		}
+		if strings.Contains(text, "便携") {
+			t.Fatalf("违反去除便携模式文案要求：文件 %s 仍包含“便携”字样", f)
+		}
+	}
+}
+
+func maybeSavePreview(t *testing.T, tt *ui.Tester, filename string) {
+	t.Helper()
+	dir := strings.TrimSpace(os.Getenv("PCM_DUMP_SCREENSHOT_DIR"))
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("创建预览目录失败: %v", err)
+	}
+	f, err := os.Create(filepath.Join(dir, filename))
+	if err != nil {
+		t.Fatalf("创建预览文件失败: %v", err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tt.Image()); err != nil {
+		t.Fatalf("编码预览 PNG 失败: %v", err)
 	}
 }

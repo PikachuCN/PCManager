@@ -223,7 +223,7 @@ try {
         $env:GOTOOLCHAIN = "auto"
     }
     try {
-        go build -trimpath -ldflags="$ldFlags" -o $outVersioned ./cmd/pcmanager-agent
+        go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="$ldFlags" -o $outVersioned ./cmd/pcmanager-agent
         if ($LASTEXITCODE -ne 0) { throw "Windows 客户端编译失败，退出码：$LASTEXITCODE" }
     }
     finally {

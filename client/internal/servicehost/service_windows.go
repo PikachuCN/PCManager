@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -56,18 +57,23 @@ func IsWindowsServiceSession() bool {
 	return err == nil && inService
 }
 
-// IsServiceRegistered 查询 PCManagerService 是否已注册到 Windows SCM。
+// IsServiceRegistered 以只读权限查询 PCManagerService 是否已注册到 Windows SCM（普通标准用户亦可准确检测）。
 func IsServiceRegistered() bool {
-	m, err := mgr.Connect()
+	hSCM, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
 		return false
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(ServiceName)
+	defer windows.CloseServiceHandle(hSCM)
+
+	namePtr, err := windows.UTF16PtrFromString(ServiceName)
 	if err != nil {
 		return false
 	}
-	_ = s.Close()
+	hSvc, err := windows.OpenService(hSCM, namePtr, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return false
+	}
+	_ = windows.CloseServiceHandle(hSvc)
 	return true
 }
 

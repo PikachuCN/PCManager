@@ -2,7 +2,6 @@ package wechat
 
 import (
 	"crypto/md5"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -93,45 +92,35 @@ func ExtractMessagesFromEncryptedShards(dbStorage string, key []byte, selfWxID, 
 	return nil, nil
 }
 
-// ReadMessagesFromPlainShard 从明文 message_N.db 只读查询指定 Msg_<md5> 会话表。
+// ReadMessagesFromPlainShard 使用纯 Go B-Tree 页解析器从明文 message_N.db 只读提取指定 Msg_<md5> 会话表。
 func ReadMessagesFromPlainShard(plainShardPath, selfWxID, tableName string, limit int) ([]ChatMessage, bool, error) {
-	db, err := openReadOnlySQLite(plainShardPath)
+	db, err := OpenReadOnlyBTree(plainShardPath)
 	if err != nil {
 		return nil, false, err
 	}
 	defer db.Close()
 
-	var exists int
-	if err := db.QueryRow(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`, tableName).Scan(&exists); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, false, nil
-		}
-		return nil, false, err
+	if !db.HasTable(tableName) {
+		return nil, false, nil
 	}
 
 	var selfID int64
-	_ = db.QueryRow(`SELECT rowid FROM Name2Id WHERE user_name=? LIMIT 1`, selfWxID).Scan(&selfID)
-
-	query := fmt.Sprintf(
-		`SELECT server_id, local_type, real_sender_id, create_time, message_content FROM "%s" ORDER BY create_time ASC LIMIT %d`,
-		tableName, limit,
-	)
-	rows, err := db.Query(query)
-	if err != nil {
-		return nil, true, err
+	if db.HasTable("Name2Id") && selfWxID != "" {
+		_ = db.ScanTable("Name2Id", func(row BTreeRow) bool {
+			if row.String("user_name") == selfWxID {
+				selfID = row.RowID
+				return false
+			}
+			return true
+		})
 	}
-	defer rows.Close()
 
 	var out []ChatMessage
-	for rows.Next() {
-		var serverID, rawType, realSender, createTime sql.NullInt64
-		var rawContent any
-		if err := rows.Scan(&serverID, &rawType, &realSender, &createTime, &rawContent); err != nil {
-			return nil, true, err
-		}
-		baseType, appSub := SplitLocalType(rawType.Int64)
+	err = db.ScanTable(tableName, func(row BTreeRow) bool {
+		rawType := row.Int64("local_type")
+		baseType, appSub := SplitLocalType(rawType)
 		var contentStr string
-		switch v := rawContent.(type) {
+		switch v := row.Raw("message_content").(type) {
 		case []byte:
 			contentStr = BuildMessageContent(baseType, appSub, v, true)
 		case string:
@@ -140,12 +129,23 @@ func ReadMessagesFromPlainShard(plainShardPath, selfWxID, tableName string, limi
 			contentStr = BuildMessageContent(baseType, appSub, nil, false)
 		}
 		out = append(out, ChatMessage{
-			ServerID:   serverID.Int64,
+			ServerID:   row.Int64("server_id"),
 			MsgType:    baseType,
-			IsSender:   selfID > 0 && realSender.Int64 == selfID,
+			IsSender:   selfID > 0 && row.Int64("real_sender_id") == selfID,
 			Content:    contentStr,
-			CreateTime: createTime.Int64,
+			CreateTime: row.Int64("create_time"),
 		})
+		return true
+	})
+	if err != nil {
+		return nil, true, err
 	}
-	return out, true, rows.Err()
+
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].CreateTime < out[j].CreateTime
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, true, nil
 }

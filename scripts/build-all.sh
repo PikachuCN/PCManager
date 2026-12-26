@@ -124,7 +124,7 @@ if [[ "${INCLUDE_CLIENT}" == "true" ]]; then
   (
     cd "${CLIENT_DIR}"
     CGO_ENABLED=0 GOTOOLCHAIN=auto GOOS=windows GOARCH="${CLIENT_ARCH}" \
-      go build -trimpath -ldflags="${CLIENT_LDFLAGS}" -o "${CLIENT_OUT}" ./cmd/pcmanager-agent
+      go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="${CLIENT_LDFLAGS}" -o "${CLIENT_OUT}" ./cmd/pcmanager-agent
   )
   cp "${CLIENT_OUT}" "${CLIENT_VER_OUT}"
   echo "[成功] 客户端产物：${CLIENT_OUT} ($(du -h "${CLIENT_OUT}" | awk '{print $1}'))"

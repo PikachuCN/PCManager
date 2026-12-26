@@ -1,7 +1,6 @@
 package wechat
 
 import (
-	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"io/fs"
@@ -137,48 +136,70 @@ func ExtractVoices(dbStorage string, key []byte, peerWxID string, maxCount int, 
 	return ReadVoicesFromPlainDB(tmp, peerWxID, maxCount, maxBytes)
 }
 
-// ReadVoicesFromPlainDB 从明文 media_0.db 只读查询指定会话 SILK 语音记录。
+// ReadVoicesFromPlainDB 使用纯 Go B-Tree 页解析器从明文 media_0.db 只读提取 SILK 语音（自动拼接溢出页 BLOB）。
 func ReadVoicesFromPlainDB(plainMediaDB, peerWxID string, maxCount int, maxBytes int64) ([]VoiceItem, error) {
-	db, err := openReadOnlySQLite(plainMediaDB)
+	db, err := OpenReadOnlyBTree(plainMediaDB)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 
-	var chatID int64
-	if err := db.QueryRow(`SELECT rowid FROM Name2Id WHERE user_name=? LIMIT 1`, peerWxID).Scan(&chatID); err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, err
+	if !db.HasTable("Name2Id") || !db.HasTable("VoiceInfo") {
+		return nil, nil
 	}
+	var chatID int64
+	_ = db.ScanTable("Name2Id", func(row BTreeRow) bool {
+		if row.String("user_name") == peerWxID {
+			chatID = row.RowID
+			return false
+		}
+		return true
+	})
 	if chatID <= 0 {
 		return nil, nil
 	}
 
-	rows, err := db.Query(`SELECT svr_id, voice_data FROM VoiceInfo WHERE chat_name_id=? ORDER BY create_time DESC`, chatID)
+	type rawVoice struct {
+		svrID      int64
+		createTime int64
+		data       []byte
+	}
+	var rows []rawVoice
+	err = db.ScanTable("VoiceInfo", func(row BTreeRow) bool {
+		if row.Int64("chat_name_id") != chatID {
+			return true
+		}
+		data := row.Bytes("voice_data")
+		if len(data) == 0 {
+			return true
+		}
+		rows = append(rows, rawVoice{
+			svrID:      row.Int64("svr_id"),
+			createTime: row.Int64("create_time"),
+			data:       data,
+		})
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i].createTime > rows[j].createTime
+	})
 
 	var out []VoiceItem
 	var total int64
-	for rows.Next() {
-		var svrID int64
-		var data []byte
-		if err := rows.Scan(&svrID, &data); err != nil {
-			return nil, err
-		}
-		if len(out) >= maxCount || total+int64(len(data)) > maxBytes {
+	for _, rv := range rows {
+		if len(out) >= maxCount || total+int64(len(rv.data)) > maxBytes {
 			break
 		}
-		total += int64(len(data))
+		total += int64(len(rv.data))
 		out = append(out, VoiceItem{
-			SvrID:      svrID,
-			Data:       data,
-			DataBase64: base64.StdEncoding.EncodeToString(data),
+			SvrID:      rv.svrID,
+			Data:       rv.data,
+			DataBase64: base64.StdEncoding.EncodeToString(rv.data),
 		})
 	}
-	return out, rows.Err()
+	return out, nil
 }

@@ -85,7 +85,7 @@ jobs:
           Get-Item "$env:RUNNER_TEMP\pcmanager.exe" | Select-Object Name, Length
 
   go-client-windows:
-    name: Go+MyGo Client Windows (vet, test, zero-WebView2 check, build)
+    name: Go+MyGo Client Windows (vet, test, zero-SQLite/WebView2, rsrc & size <15MB)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -97,31 +97,75 @@ jobs:
           go-version: "1.24"
           cache-dependency-path: client/go.sum
 
-      - name: Verify zero WebView2 dependency redline
+      - name: Verify zero WebView2 & zero SQLite/GORM redlines
         shell: pwsh
         run: |
-          $hits = Select-String -Path (Get-ChildItem -Path client -Recurse -Include *.go,go.mod | Select-Object -ExpandProperty FullName) `
+          $webviewHits = Select-String -Path (Get-ChildItem -Path client -Recurse -Include *.go,go.mod | Select-Object -ExpandProperty FullName) `
             -Pattern "WebView2Loader|go-webview2|wailsapp/go-webview2|jchv/go-webview2" -ErrorAction SilentlyContinue
-          if ($hits) {
-            Write-Error "Client violated zero-WebView2 redline:`n$($hits | Out-String)"
+          if ($webviewHits) {
+            Write-Error "Client violated zero-WebView2 redline:`n$($webviewHits | Out-String)"
             exit 1
           }
 
-      - name: Go vet, unit tests & CGO_ENABLED=0 build (windows/amd64)
+          $dbHits = Select-String -Path "client/go.mod" -Pattern "(?i)(sqlite|gorm|modernc\.org)" -ErrorAction SilentlyContinue
+          if ($dbHits) {
+            Write-Error "Client violated zero-SQLite/zero-GORM redline in client/go.mod:`n$($dbHits | Out-String)"
+            exit 1
+          }
+
+      - name: Go vet, unit tests, static build, PE .rsrc & size (<15MB) check
         working-directory: client
         shell: pwsh
         env:
           CGO_ENABLED: "0"
           GOTOOLCHAIN: auto
         run: |
-          go vet ./...
-          go test -v -count=1 ./...
+          $buildTags = "mygo_nowebview,mygo_noinspector,mygo_nodownload"
+          go vet -tags $buildTags ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -tags $buildTags -v -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $commit = "${{ github.sha }}".Substring(0, 7)
           $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          go build -trimpath `
+          $outExe = "$env:RUNNER_TEMP\pcmanager-agent.exe"
+          go build -trimpath -tags $buildTags `
             -ldflags="-s -w -H=windowsgui -X main.Version=ci -X main.Commit=$commit -X main.BuildTime=$buildTime" `
-            -o "$env:RUNNER_TEMP\pcmanager-agent.exe" ./cmd/pcmanager-agent
-          Get-Item "$env:RUNNER_TEMP\pcmanager-agent.exe" | Select-Object Name, Length
+            -o $outExe ./cmd/pcmanager-agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exeItem = Get-Item $outExe
+          $sizeMB = [math]::Round($exeItem.Length / 1MB, 2)
+          Write-Host "Built pcmanager-agent.exe: $sizeMB MB ($($exeItem.Length) bytes)"
+          if ($exeItem.Length -ge 15MB) {
+            Write-Error "Client binary size $sizeMB MB exceeds 15 MB redline!"
+            exit 1
+          }
+
+          # Verify Windows PE contains .rsrc section (embedded brand icon, PerMonitorV2 manifest & version info)
+          $bytes = [System.IO.File]::ReadAllBytes($outExe)
+          if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            Write-Error "Output binary is not a valid Windows PE (missing MZ header)"
+            exit 1
+          }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $numSections = [BitConverter]::ToUInt16($bytes, $peOffset + 6)
+          $optHdrSize = [BitConverter]::ToUInt16($bytes, $peOffset + 20)
+          $secStart = $peOffset + 24 + $optHdrSize
+          $hasRsrc = $false
+          for ($i = 0; $i -lt $numSections; $i++) {
+            $off = $secStart + ($i * 40)
+            $secName = [System.Text.Encoding]::ASCII.GetString($bytes, $off, 8).TrimEnd([char]0)
+            if ($secName -eq ".rsrc") {
+              $hasRsrc = $true
+              break
+            }
+          }
+          if (-not $hasRsrc) {
+            Write-Error "pcmanager-agent.exe is missing PE .rsrc resource section (brand icon / manifest / version info)!"
+            exit 1
+          }
+          Write-Host "Verified PE .rsrc section present and binary size $sizeMB MB < 15 MB."
 
   web-admin:
     name: Web Console (Ant Design Pro V6 typecheck & build)

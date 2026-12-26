@@ -56,7 +56,7 @@ func main() {
 	flag.BoolVar(&flagService, "service", false, "以 Windows SCM 系统服务模式运行 (PCManagerService)")
 	flag.BoolVar(&flagTray, "tray", false, "以用户桌面托盘与按需原生 GPU 界面模式运行")
 	flag.BoolVar(&flagAutostart, "autostart", false, "静默启动驻留托盘，不立即打开主窗口")
-	flag.BoolVar(&flagPortable, "portable", false, "强制进入单进程便携模式（运维工具箱免密可用）")
+	flag.BoolVar(&flagPortable, "portable", false, "以独立单进程方式运行（不依赖系统服务，兼容旧参数）")
 	flag.BoolVar(&flagInstall, "install", false, "安装并注册 PCManagerService 系统服务与托盘自启")
 	flag.BoolVar(&flagUninstall, "uninstall", false, "卸载 PCManagerService 系统服务与托盘自启")
 	flag.BoolVar(&flagHealthcheck, "healthcheck", false, "执行防失联 OTA 启动自检并输出 OK")
@@ -129,15 +129,15 @@ func main() {
 		return
 	}
 
-	// 默认直接双击（未安装态）：进入单进程便携模式，无需注册服务即可开箱联调，IT 工具箱免密直开
+	// 默认直接双击（未安装服务态）：单进程独立运行并可随时点击「一键安装后台服务」注册系统守护
 	cfgPath := config.PortableConfigPath()
 	configureLogFile(cfgPath)
 	store, err := openStoreWithOverrides(cfgPath, flagServerURL, flagToken)
 	if err != nil {
-		logger.Error("portable", "加载便携配置失败: %v", err)
+		logger.Error("standalone", "加载本地运行配置失败: %v", err)
 		os.Exit(1)
 	}
-	runPortableRole(store, flagAutostart)
+	runStandaloneRole(store, flagAutostart)
 }
 
 func runHealthcheck() {

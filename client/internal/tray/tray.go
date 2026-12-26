@@ -13,38 +13,44 @@ import (
 
 const (
 	DefaultTitleBarHeight  = 38
+	DefaultWindowWidth     = 950
+	DefaultWindowHeight    = 550
+	DefaultMinWidth        = 860
+	DefaultMinHeight       = 500
+	WindowStateKey         = "pcmanager-main-950x550"
 	MaxWindowsTooltipUTF16 = 127
 
-	MenuIDOpen        = "tray.open"
-	MenuIDStatus      = "tray.status"
-	MenuIDSyncNow     = "tray.sync"
-	MenuIDToolbox     = "tray.toolbox"
-	MenuIDCheckUpdate = "tray.check_update"
-	MenuIDToggleTheme = "tray.toggle_theme"
-	MenuIDQuit        = "tray.quit"
+	MenuIDOpen           = "tray.open"
+	MenuIDStatus         = "tray.status"
+	MenuIDSyncNow        = "tray.sync"
+	MenuIDToolbox        = "tray.toolbox"
+	MenuIDInstallService = "tray.install_service"
+	MenuIDCheckUpdate    = "tray.check_update"
+	MenuIDToggleTheme    = "tray.toggle_theme"
+	MenuIDQuit           = "tray.quit"
 )
 
-// Config 配置托盘宿主与按需创建的原生 GPU 精简窗口（零 WebView2）。
+// Config 配置托盘宿主与按需创建的 950x550 原生 GPU 宽屏双栏窗口（零 WebView2）。
 type Config struct {
-	AppName        string
-	WindowTitle    string
-	WindowWidth    int
-	WindowHeight   int
-	MinWidth       int
-	MinHeight      int
-	InitialTheme   string // dark | light
-	StartMinimized bool   // true 时默认静默驻留托盘，绝不创建 GPU 窗口
-	PortableMode   bool   // 便携态允许托盘直接退出；安装服务态关闭窗口仅销毁回托盘
+	AppName          string
+	WindowTitle      string
+	WindowWidth      int
+	WindowHeight     int
+	MinWidth         int
+	MinHeight        int
+	InitialTheme     string // dark | light
+	StartMinimized   bool   // true 时默认静默驻留托盘，绝不创建 GPU 窗口
+	ServiceInstalled bool   // true=服务守护中；false=未安装服务
 }
 
 // State 表示托盘菜单与悬浮提示展示的轻量状态。
 type State struct {
-	Online       bool
-	Connecting   bool
-	PortableMode bool
-	Hostname     string
-	AssetCode    string
-	Version      string
+	Online           bool
+	Connecting       bool
+	ServiceInstalled bool
+	Hostname         string
+	AssetCode        string
+	Version          string
 }
 
 // MenuItemSpec 描述可脱离 GUI 独立单测的零 Emoji 托盘菜单项。
@@ -62,6 +68,7 @@ type Callbacks struct {
 	OnWindowBound     func(invalidate func())
 	OnWindowDestroyed func()
 	OnOpenToolbox     func()
+	OnInstallService  func()
 	OnSyncNow         func()
 	OnCheckUpdate     func()
 	OnToggleTheme     func()
@@ -91,7 +98,7 @@ type trayClickBinder interface {
 	OnRightClick(fn func()) func()
 }
 
-// Controller 管理 PCManager 原生 Win32 托盘与按需 GPU 精简窗口生命周期（严格零 WebView2）。
+// Controller 管理 PCManager 原生 Win32 托盘与按需 950x550 GPU 主窗口生命周期（严格零 WebView2）。
 type Controller struct {
 	cfg Config
 	cb  Callbacks
@@ -112,25 +119,25 @@ type Controller struct {
 	win       windowHandle
 }
 
-// NewController 构造托盘生命周期控制器。
+// NewController 构造托盘生命周期控制器（默认 950x550 宽屏双栏尺寸）。
 func NewController(cfg Config, cb Callbacks) *Controller {
 	if strings.TrimSpace(cfg.AppName) == "" {
 		cfg.AppName = "PCManager"
 	}
 	if strings.TrimSpace(cfg.WindowTitle) == "" {
-		cfg.WindowTitle = "PCManager Agent"
+		cfg.WindowTitle = "PCManager 企业电脑运维客户端"
 	}
 	if cfg.WindowWidth <= 0 {
-		cfg.WindowWidth = 520
+		cfg.WindowWidth = DefaultWindowWidth
 	}
 	if cfg.WindowHeight <= 0 {
-		cfg.WindowHeight = 620
+		cfg.WindowHeight = DefaultWindowHeight
 	}
 	if cfg.MinWidth <= 0 {
-		cfg.MinWidth = 480
+		cfg.MinWidth = DefaultMinWidth
 	}
 	if cfg.MinHeight <= 0 {
-		cfg.MinHeight = 560
+		cfg.MinHeight = DefaultMinHeight
 	}
 	if !strings.EqualFold(cfg.InitialTheme, "light") {
 		cfg.InitialTheme = "dark"
@@ -148,30 +155,32 @@ func NewController(cfg Config, cb Callbacks) *Controller {
 	return c
 }
 
-// BuildMenuSpec 构建零 Emoji 简体中文托盘右键菜单结构。
+// BuildMenuSpec 构建零 Emoji 简体中文托盘右键菜单结构（区分“服务守护中”与“未安装服务”状态）。
 func BuildMenuSpec(st State) []MenuItemSpec {
-	statusText := "状态：离线"
+	connText := "离线"
 	if st.Online {
-		statusText = "状态：在线"
+		connText = "在线"
 	} else if st.Connecting {
-		statusText = "状态：重连中"
+		connText = "重连中"
 	}
-	if st.PortableMode {
-		statusText += "（便携）"
+	svcText := "未安装服务"
+	if st.ServiceInstalled {
+		svcText = "服务守护中"
 	}
 	items := []MenuItemSpec{
 		{ID: MenuIDOpen, Label: "打开 PCManager 主面板", Type: mygo.MenuItemNormal},
-		{ID: MenuIDStatus, Label: statusText, Type: mygo.MenuItemNormal, Disabled: true},
+		{ID: MenuIDStatus, Label: fmt.Sprintf("状态：%s · %s", svcText, connText), Type: mygo.MenuItemNormal, Disabled: true},
 		{Type: mygo.MenuItemSeparator},
 		{ID: MenuIDSyncNow, Label: "立即同步状态", Type: mygo.MenuItemNormal},
-		{ID: MenuIDToolbox, Label: "IT 运维工具箱", Type: mygo.MenuItemNormal},
+		{ID: MenuIDToolbox, Label: "IT 运维工具", Type: mygo.MenuItemNormal},
 		{ID: MenuIDCheckUpdate, Label: "检查客户端更新", Type: mygo.MenuItemNormal},
 		{ID: MenuIDToggleTheme, Label: "切换深浅主题", Type: mygo.MenuItemNormal},
 	}
-	if st.PortableMode {
+	if !st.ServiceInstalled {
 		items = append(items,
 			MenuItemSpec{Type: mygo.MenuItemSeparator},
-			MenuItemSpec{ID: MenuIDQuit, Label: "退出便携模式", Type: mygo.MenuItemNormal},
+			MenuItemSpec{ID: MenuIDInstallService, Label: "一键安装后台服务", Type: mygo.MenuItemNormal},
+			MenuItemSpec{ID: MenuIDQuit, Label: "退出客户端", Type: mygo.MenuItemNormal},
 		)
 	}
 	return items
@@ -179,13 +188,17 @@ func BuildMenuSpec(st State) []MenuItemSpec {
 
 // FormatTooltip 构建满足 Win32 127 UTF-16 字符上限的零 Emoji 托盘提示文本。
 func FormatTooltip(appName string, st State) string {
-	status := "离线"
-	if st.Online {
-		status = "在线"
-	} else if st.Connecting {
-		status = "重连中"
+	svc := "未安装服务"
+	if st.ServiceInstalled {
+		svc = "服务守护中"
 	}
-	lines := []string{fmt.Sprintf("%s - %s", appName, status)}
+	conn := "离线"
+	if st.Online {
+		conn = "在线"
+	} else if st.Connecting {
+		conn = "重连中"
+	}
+	lines := []string{fmt.Sprintf("%s - %s (%s)", appName, svc, conn)}
 	if st.Hostname != "" {
 		line := st.Hostname
 		if st.AssetCode != "" {
@@ -193,7 +206,7 @@ func FormatTooltip(appName string, st State) string {
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, "点击打开精简面板")
+	lines = append(lines, "点击打开本机概览与配置")
 	return truncateUTF16(strings.Join(lines, "\n"), MaxWindowsTooltipUTF16)
 }
 
@@ -262,7 +275,6 @@ func (c *Controller) Setup() error {
 		Menu:    c.buildNativeMenu(st),
 	})
 	if err != nil {
-		// 若托盘创建失败则兜底打开窗口保证可操作
 		c.ShowOrCreateWindow()
 		return err
 	}
@@ -331,7 +343,7 @@ func (c *Controller) applyThemeSource(theme string) mygo.ThemeSource {
 	return src
 }
 
-// ShowOrCreateWindow 按需创建或唤起 mygo/ui 纯 GPU 原生精简主窗口（绝不启动 WebView2）。
+// ShowOrCreateWindow 按需创建或唤起 950x550 mygo/ui 纯 GPU 原生主窗口（绝不启动 WebView2）。
 func (c *Controller) ShowOrCreateWindow() {
 	c.mu.RLock()
 	if c.quitting {
@@ -377,7 +389,7 @@ func (c *Controller) ShowOrCreateWindow() {
 			TitleBarHeight:  DefaultTitleBarHeight,
 			BackgroundColor: "light-dark(#FBFBFD, #09090B)",
 			Vibrancy:        vib,
-			StateKey:        "pcmanager-lite-main",
+			StateKey:        WindowStateKey,
 			Content:         content,
 		}
 		newWin := c.makeWindow(opts)
@@ -483,7 +495,6 @@ func (c *Controller) defaultMakeWindow(opts mygo.WindowOptions) windowHandle {
 		if quitting {
 			return
 		}
-		// 关闭窗口立即销毁回托盘并释放全部 GPU/缓存内存，保持低内存常驻
 		if e != nil {
 			e.PreventDefault()
 		}
@@ -547,6 +558,12 @@ func (c *Controller) menuHandler(id string) func(*mygo.MenuItem, *mygo.Window) {
 			c.ShowOrCreateWindow()
 			if c.cb.OnOpenToolbox != nil {
 				go c.cb.OnOpenToolbox()
+			}
+		}
+	case MenuIDInstallService:
+		return func(*mygo.MenuItem, *mygo.Window) {
+			if c.cb.OnInstallService != nil {
+				go c.cb.OnInstallService()
 			}
 		}
 	case MenuIDSyncNow:

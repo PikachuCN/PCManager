@@ -193,10 +193,8 @@ func decryptPage(encrypted, key, macKey []byte, pageNumber uint32) ([SQLCipherPa
 		copy(plain[:SQLCipherSaltSize], sqliteHeaderMagic[:])
 	}
 	copy(plain[prefix:cipherEnd], body)
-	if pageNumber == 1 {
-		// 清除 SQLite 头部第 20 字节的预留区长度标记，以便标准只读 SQLite 引擎无障碍打开
-		plain[20] = 0
-	}
+	// 保留 SQLite 头部第 20 字节的预留区长度（SQLCipher-4 通常为 80），
+	// 确保只读 B-Tree 解析器按真实 usableSize = pageSize - reserved 精准拼接超长溢出页链。
 	return plain, nil
 }
 

@@ -18,8 +18,7 @@ const defaultToastDuration = 3000 * time.Millisecond
 type viewSnapshot struct {
 	status          StatusSnapshot
 	theme           string
-	page            Page
-	tab             ToolboxTab
+	activeNav       NavSection
 	toolboxUnlocked bool
 	busyAction      string
 
@@ -27,21 +26,21 @@ type viewSnapshot struct {
 	toastTone  ToastTone
 	toastUntil time.Time
 
-	backupTargets     []ops.BackupTarget
-	selectedBackups   map[string]bool
-	drives            []ops.DriveCandidate
-	backupAnalysis    *ops.AnalysisResult
-	existingBackups   []ops.ExistingBackup
-	migrationTargets  []ops.MigrationTarget
-	activationStatus  *ops.ActivationStatus
-	activationLog     string
-	pingStats         ops.PingStats
-	pingRunning       bool
-	logLines          []string
-	connectivityMsg   string
+	backupTargets    []ops.BackupTarget
+	selectedBackups  map[string]bool
+	drives           []ops.DriveCandidate
+	backupAnalysis   *ops.AnalysisResult
+	existingBackups  []ops.ExistingBackup
+	migrationTargets []ops.MigrationTarget
+	activationStatus *ops.ActivationStatus
+	activationLog    string
+	pingStats        ops.PingStats
+	pingRunning      bool
+	logLines         []string
+	connectivityMsg  string
 }
 
-// Controller 驱动 PCManager 原生 GPU 精简窗口的状态快照、后台异步任务分发与关闭内存释放。
+// Controller 驱动 PCManager 950x550 原生 GPU 宽屏双栏窗口的状态快照、后台异步任务分发与关闭内存释放。
 type Controller struct {
 	backend  Backend
 	now      func() time.Time
@@ -51,8 +50,8 @@ type Controller struct {
 	invalidateFn    func()
 	status          StatusSnapshot
 	theme           string
-	page            Page
-	tab             ToolboxTab
+	activeNav       NavSection
+	lastToolNav     NavSection
 	toolboxUnlocked bool
 	busyAction      string
 
@@ -96,8 +95,8 @@ func NewController(backend Backend) *Controller {
 		now:             time.Now,
 		dispatch:        func(fn func()) { go fn() },
 		theme:           "dark",
-		page:            PageHome,
-		tab:             TabBackup,
+		activeNav:       NavHome,
+		lastToolNav:     NavBackup,
 		selectedBackups: make(map[string]bool),
 		pingTracker:     ops.NewPingTracker("223.5.5.5", 60),
 		pingHostInput:   "223.5.5.5",
@@ -167,8 +166,8 @@ func (c *Controller) ClearDetachedCache() {
 	if c.pingTracker != nil {
 		c.pingTracker.Reset(c.pingHostInput, "")
 	}
-	// 安装态下关闭窗口自动重新锁定 IT 工具箱口令保护
-	if !c.status.PortableMode {
+	// 服务守护态下关闭窗口自动重新锁定 IT 运维工具口令保护
+	if c.status.ServiceInstalled {
 		c.toolboxUnlocked = false
 	}
 	c.mu.Unlock()
@@ -184,7 +183,7 @@ func (c *Controller) Invalidate() {
 	}
 }
 
-// RefreshSync 同步拉取运行状态、主题与工具箱输入初值。
+// RefreshSync 同步拉取运行状态、硬件画像、主题与工具箱输入初值。
 func (c *Controller) RefreshSync() {
 	if c.backend == nil {
 		return
@@ -195,7 +194,7 @@ func (c *Controller) RefreshSync() {
 	c.mu.Lock()
 	c.status = st
 	c.theme = theme
-	if st.PortableMode {
+	if !st.ServiceInstalled {
 		c.toolboxUnlocked = true
 	}
 	c.mu.Unlock()
@@ -222,40 +221,41 @@ func (c *Controller) RefreshAsync() {
 	c.runAsync(func() { c.RefreshSync() })
 }
 
-// OpenToolbox 切换至 IT 运维工具箱（可从托盘菜单直接拉起）。
+// OpenToolbox 从托盘菜单快速打开 IT 运维工具区（默认定位上次打开的工具或备份还原）。
 func (c *Controller) OpenToolbox() {
-	c.mu.Lock()
-	c.page = PageToolbox
-	if c.status.PortableMode {
-		c.toolboxUnlocked = true
+	c.mu.RLock()
+	target := c.lastToolNav
+	c.mu.RUnlock()
+	if !IsToolNav(target) {
+		target = NavBackup
 	}
-	unlocked := c.toolboxUnlocked
-	tab := c.tab
-	c.mu.Unlock()
-	if unlocked {
-		c.loadTabDataAsync(tab)
-	}
-	c.Invalidate()
+	c.SelectNav(target)
 }
 
-// OpenHome 返回紧凑状态主屏。
+// OpenHome 返回「本机概览与配置」首页。
 func (c *Controller) OpenHome() {
-	c.stopPing()
-	c.mu.Lock()
-	c.page = PageHome
-	c.mu.Unlock()
-	c.Invalidate()
+	c.SelectNav(NavHome)
 }
 
-// SelectTab 切换运维工具箱子标签页并按需加载该页数据。
-func (c *Controller) SelectTab(tab ToolboxTab) {
-	if tab != TabNetDiag {
+// SelectNav 切换左侧导航栏目标分区，并按需异步加载数据。
+func (c *Controller) SelectNav(nav NavSection) {
+	if nav != NavNetDiag {
 		c.stopPing()
 	}
 	c.mu.Lock()
-	c.tab = tab
+	c.activeNav = nav
+	if IsToolNav(nav) {
+		c.lastToolNav = nav
+	}
+	if !c.status.ServiceInstalled {
+		c.toolboxUnlocked = true
+	}
+	unlocked := c.toolboxUnlocked
 	c.mu.Unlock()
-	c.loadTabDataAsync(tab)
+
+	if IsToolNav(nav) && unlocked {
+		c.loadNavDataAsync(nav)
+	}
 	c.Invalidate()
 }
 
@@ -303,8 +303,7 @@ func (c *Controller) snapshot() viewSnapshot {
 	return viewSnapshot{
 		status:           c.status,
 		theme:            c.theme,
-		page:             c.page,
-		tab:              c.tab,
+		activeNav:        c.activeNav,
 		toolboxUnlocked:  c.toolboxUnlocked,
 		busyAction:       c.busyAction,
 		toastText:        c.toastText,
@@ -381,6 +380,35 @@ func (c *Controller) triggerMinimize() {
 	c.runAsync(func() { c.backend.MinimizeToTray() })
 }
 
+func (c *Controller) triggerCopyDiagnosticSummary() {
+	if c.backend == nil {
+		return
+	}
+	c.runAsync(func() {
+		if err := c.backend.CopyDiagnosticSummary(); err != nil {
+			c.ShowToast(ToastError, "复制配置单失败："+err.Error())
+			return
+		}
+		c.ShowToast(ToastSuccess, "整机硬件与网络配置单已复制到剪贴板")
+	})
+}
+
+func (c *Controller) triggerInstallService() {
+	if c.backend == nil || !c.beginBusy("install-svc") {
+		return
+	}
+	c.Invalidate()
+	c.runAsync(func() {
+		defer c.endBusy("install-svc")
+		if err := c.backend.InstallBackgroundService(context.Background()); err != nil {
+			c.ShowToast(ToastError, "安装后台服务失败："+err.Error())
+			return
+		}
+		c.RefreshSync()
+		c.ShowToast(ToastSuccess, "PCManagerService 后台服务已安装并启动守护")
+	})
+}
+
 func (c *Controller) triggerSyncNow() {
 	if c.backend == nil || !c.beginBusy("sync") {
 		return
@@ -429,10 +457,12 @@ func (c *Controller) triggerUnlockToolbox() {
 		c.passwordInput = ""
 		c.mu.Lock()
 		c.toolboxUnlocked = true
-		tab := c.tab
+		nav := c.activeNav
 		c.mu.Unlock()
-		c.ShowToast(ToastSuccess, "运维工具箱已解锁")
-		c.loadTabDataAsync(tab)
+		c.ShowToast(ToastSuccess, "IT 运维工具已解锁")
+		if IsToolNav(nav) {
+			c.loadNavDataAsync(nav)
+		}
 		c.Invalidate()
 		return
 	}
@@ -459,13 +489,13 @@ func (c *Controller) triggerChangePassword() {
 	})
 }
 
-func (c *Controller) loadTabDataAsync(tab ToolboxTab) {
+func (c *Controller) loadNavDataAsync(nav NavSection) {
 	if c.backend == nil {
 		return
 	}
 	c.runAsync(func() {
-		switch tab {
-		case TabBackup:
+		switch nav {
+		case NavBackup:
 			targets := c.backend.ListBackupTargets()
 			drives := c.backend.ScanDrives()
 			dest := strings.TrimSpace(c.backupDestInput)
@@ -486,7 +516,7 @@ func (c *Controller) loadTabDataAsync(tab ToolboxTab) {
 				}
 			}
 			c.mu.Unlock()
-		case TabMigration:
+		case NavMigration:
 			targets := c.backend.ListMigrationTargets()
 			drives := c.backend.ScanDrives()
 			if strings.TrimSpace(c.migrateDestInput) == "" && len(drives) > 0 {
@@ -496,15 +526,15 @@ func (c *Controller) loadTabDataAsync(tab ToolboxTab) {
 			c.migrationTargets = targets
 			c.drives = drives
 			c.mu.Unlock()
-		case TabActivation:
+		case NavActivation:
 			st, err := c.backend.QueryActivationStatus(context.Background())
 			c.mu.Lock()
 			if err == nil {
 				c.activationStatus = st
 			}
 			c.mu.Unlock()
-		case TabServer:
-			logs := c.backend.RecentLogs(80)
+		case NavServer:
+			logs := c.backend.RecentLogs(100)
 			c.mu.Lock()
 			c.logLines = logs
 			c.mu.Unlock()
@@ -608,7 +638,7 @@ func (c *Controller) triggerMigrateTarget(target ops.MigrationTarget) {
 			return
 		}
 		c.ShowToast(ToastSuccess, fmt.Sprintf("%s 已安全迁移至 %s", target.DisplayName, newPath))
-		c.loadTabDataAsync(TabMigration)
+		c.loadNavDataAsync(NavMigration)
 	})
 }
 

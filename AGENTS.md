@@ -14,7 +14,7 @@
 | 模块目录 | 技术栈 | 核心职责 | 归属边界 |
 | :--- | :--- | :--- | :--- |
 | `server/` | Go 1.24+、`Gin`、`GORM v2`、`xtaci/smux` v2、`glebarez/sqlite` | 单二进制一体化服务端（`embed.FS` 内嵌 `web/dist`）、三库存储、JWT+Passkey+RBAC+分组 `DataScope`、`PC-Tunnel` 网关、`SnapshotStore`、远控 WS 桥接、微信去重撞单与 AES-GCM 密钥库、CRM/OpenAPI、GitHub Auto-OTA、MCMS V5 同步 | 独立 `server/go.mod`，严禁引入桌面 UI 依赖或 CGO |
-| `client/` | Go (`CGO_ENABLED=0`)、`github.com/egoist/mygo v0.10.0` (`mygo/ui`)、`golang.org/x/sys/windows`、`glebarez/sqlite`、`klauspost/compress/zstd` | Windows 单 `exe` 双角色客户端（`--service` SCM 系统服务 + `--tray` 桌面托盘宿主 + Named Pipe IPC）、纯 GPU 极简主屏与口令保护 IT 运维工具箱、多屏抓拍与远控、微信 3.x/4.x 只读提取、防失联原子 OTA | 独立 `client/go.mod`，零 WebView2、零 Emoji、严禁引入 CGO |
+| `client/` | Go (`CGO_ENABLED=0`)、`github.com/egoist/mygo v0.10.0` (`mygo/ui`)、`golang.org/x/sys/windows`、`klauspost/compress/zstd`（**零 SQLite / 零 GORM**） | Windows 单 `exe` 双角色客户端（`--service` SCM 系统服务 + `--tray` 桌面托盘宿主 + Named Pipe IPC）、`950×550` 宽屏双栏硬件配置看板与口令保护 IT 运维工具箱、多屏抓拍与远控、纯 Go B-Tree 页解析微信 3.x/4.x 只读提取、防失联原子 OTA | 独立 `client/go.mod`，零 SQLite/GORM、零 WebView2、零 Emoji、严禁引入 CGO，带 `.rsrc` 品牌图标且启用纯 GPU 裁剪标签后体积 `< 15 MB` |
 | `web/` | `@umijs/max` 4（Ant Design Pro V6）、React 18、TypeScript 5、`antd` 5、`@ant-design/pro-components`、`recharts` | 首次登录智能引导、运营大盘、16:10 仿真 PC 平铺「设备墙」、设备台账与新机一键装机、实时远程桌面与终端、审计策略与画廊、微信资产/撞单/语音播放、OTA 中心、MCMS/OpenAPI 与 RBAC 管理 | 静态构建输出固定至 `web/dist` 供 Go 嵌入 |
 | `deploy/` | YAML / Nginx / Systemd | `config.example.yaml`、HTTPS + WebSocket 反代配置、Linux systemd 服务单元 | 生产模板，严禁写入任何真实密钥 |
 | `scripts/` | PowerShell / Bash | 全栈构建（`build-all.*`）、客户端双轨快捷打包（`build-client.ps1`）、Ed25519 OTA 签名密钥生成（`generate-ota-keys.*`） | PowerShell 脚本含中文必须 UTF-8 with BOM 或纯兼容写法保障 PS 5.1 零乱码 |
@@ -41,16 +41,19 @@
 
 ### 2.2 Windows PC 客户端硬性红线（`client/`）
 
-1. **纯 Go + MyGo 纯 GPU 绘制，绝对禁止 WebView2**：
+1. **纯 Go + MyGo 纯 GPU 绘制，绝对禁止 WebView2 与 SQLite/GORM**：
    - 客户端 GUI 必须基于 `github.com/egoist/mygo v0.10.0` 的 `mygo/ui` 原生 GPU 绘制，**严禁引入或启动 WebView2 / Electron / Chromium**（CI 流水线自动拦截）。
-   - 保持 `CGO_ENABLED=0` 静态编译为单一无依赖可执行文件 `pcmanager-agent.exe`，目标机免装 `.NET` / `VC++` / `WebView2`。
+   - **100% 零 SQLite / 零 GORM 依赖红线**：客户端自身配置、缓存与日志一律使用纯 JSON 与纯文本文件（`agent.json`、`wx-negcache.json`、`logs/agent.log`），**严禁在 `client/go.mod` 引入任何 `sqlite`、`gorm` 或 `modernc.org` 依赖**（CI 流水线自动拦截）；微信 `.db` 只读提取由零依赖纯 Go 标准库 SQLite3 B-Tree 页解析器（`internal/wechat/btreereader.go`，支持 4096B 页与溢出页链）完成。
+   - 保持 `CGO_ENABLED=0` 静态编译为单一无依赖可执行文件 `pcmanager-agent.exe`，构建统一启用纯 GPU 裁剪标签 `-tags "mygo_nowebview,mygo_noinspector,mygo_nodownload"`（将 `mygo/internal/webview2` 移出依赖图），必须内嵌多尺寸高清品牌图标与 `PerMonitorV2` Manifest / 版本信息的 PE `.rsrc` 资源节（`rsrc_windows_{amd64,arm64}.syso`），且编译体积严格控制在 **`< 15 MB`**（实测 `amd64` ~13.9 MB、`arm64` ~12.6 MB），目标机免装 `.NET` / `VC++` / `WebView2`。
    - 后台常驻内存预算：系统服务 `--service` ~7 MB、桌面托盘 `--tray` 常驻 ~10~14 MB（不创建 GPU 窗口）；用户关闭主窗口时必须立即销毁窗口句柄并调用 `ClearDetachedCache()` + `runtime.GC()` 释放缓存。
-2. **零廉价 Emoji 红线**：
+2. **零廉价 Emoji、`950×550` 宽屏双栏配置看板与直观服务态规范**：
    - 客户端所有窗口文案、标题、状态徽章、按钮与托盘菜单 **严禁使用任何 Emoji 表情字符**，统一采用 Linear/Apple 克制几何矢量图标与深浅双色主题。
+   - 默认窗口尺寸为 **`950 × 550`**（最小 `860 × 500`，`StateKey = "pcmanager-main-950x550"`），采用「左侧 190px 导航栏 + 右侧 760px 双列宽屏内容区」：首屏「本机概览与配置」完整展示 CPU、主板/整机型号与 SN、显卡 GPU、内存、全盘分区（C/D/E...）明细、系统版本、开机运行时长、网卡 MAC/IP 与「一键复制配置单」。
+   - 界面与托盘菜单禁止出现易误解的“便携模式”表述，统一使用直观状态徽章 **「未安装服务」**（琥珀色）与 **「服务守护中」**（翠绿色）（仅保留 `--portable` 命令行兼容标志）；未安装服务时左侧底部醒目提供 **「一键安装后台服务」**（未提权时通过 Win32 `ShellExecuteW("runas")` 提权完成安装并继承当前服务器配置）。
 3. **单 `exe` 双角色强保活架构**：
    - `--service`：Windows SCM 系统服务 `PCManagerService`（Session 0），开机未登录即上线，维护 `PC-Tunnel` Smux v2 长连接、心跳、系统命令、免 UAC 静默 OTA；通过 `WTSGetActiveConsoleSessionId` + `WTSQueryUserToken` + `CreateProcessAsUser` 守护桌面托盘，确保被误杀后 3 秒内自动拉起。
    - `--tray`：用户桌面会话进程（Win32 单实例互斥 + 任务栏图标），经命名管道 `\\.\pipe\PCManagerAgentIPC`（ACL 严格限定仅 `SYSTEM`/`Administrators` 与当前桌面用户访问）响应按需抓拍、实时远控、键鼠注入、警示条与微信只读采集。
-   - 无参数未安装双击运行：自动进入单进程便携模式（运维工具箱免口令直开）；安装态下进入「IT 运维工具箱」必须校验本地 PBKDF2-SHA256 口令。
+   - 无参数未安装直接双击运行：进入未安装服务单进程态（首屏配置看板与左侧 5 项 IT 运维工具免口令直开，并可随时一键安装为后台保活服务）；已安装系统服务态下点击左侧 IT 运维工具须校验本地 PBKDF2-SHA256 口令。
 4. **防失联 OTA 与服务器回退红线**：
    - 升级空地址通用包（如 GitHub Release）必须 100% 保留本地 `%ProgramData%\PCManager\agent.json` 已绑定的服务器地址与 `DeviceSecret`。
    - 原子升级必须校验 `SHA-256`（配置公钥时强制校验 Ed25519 `.sig` 签名）→ 备份当前程序为 `.old.exe` → 原子替换 → 子进程 `--healthcheck` 自检 → 失败自动回滚恢复 `.old.exe` 并上报 `ota_status`；单版本连续失败 3 次服务端自动熔断切入 `manual` 通道。
@@ -105,7 +108,7 @@ cd client
 $env:CGO_ENABLED = "0"
 go vet ./...
 go test -v -count=1 ./...
-go build -trimpath -ldflags="-s -w -H=windowsgui" -o ..\dist\pcmanager-agent.exe .\cmd\pcmanager-agent
+go build -trimpath -tags "mygo_nowebview,mygo_noinspector,mygo_nodownload" -ldflags="-s -w -H=windowsgui" -o ..\dist\pcmanager-agent.exe .\cmd\pcmanager-agent
 
 # 快捷双轨打包（记忆服务器地址/口令 或 -ClearServerUrl 构建通用 OTA 空地址包）
 .\scripts\build-client.ps1

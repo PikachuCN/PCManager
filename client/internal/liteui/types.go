@@ -10,24 +10,22 @@ import (
 	"github.com/pcmanager/pcmanager-agent/internal/wechat"
 )
 
-// Page 表示 LiteUI 顶层视图页。
-type Page string
+// NavSection 表示宽屏双栏界面左侧导航栏的各个功能分区。
+type NavSection string
 
 const (
-	PageHome    Page = "home"
-	PageToolbox Page = "toolbox"
+	NavHome       NavSection = "home"
+	NavBackup     NavSection = "backup"
+	NavMigration  NavSection = "migration"
+	NavActivation NavSection = "activation"
+	NavNetDiag    NavSection = "netdiag"
+	NavServer     NavSection = "server"
 )
 
-// ToolboxTab 表示 IT 运维工具箱内的 5 个精简子标签页。
-type ToolboxTab string
-
-const (
-	TabBackup     ToolboxTab = "backup"
-	TabMigration  ToolboxTab = "migration"
-	TabActivation ToolboxTab = "activation"
-	TabNetDiag    ToolboxTab = "netdiag"
-	TabServer     ToolboxTab = "server"
-)
+// IsToolNav 判断当前导航分区是否属于需要口令保护（服务守护态下）的 IT 运维工具。
+func IsToolNav(nav NavSection) bool {
+	return nav != NavHome
+}
 
 // ToastTone 表示内联提示条语义级别。
 type ToastTone string
@@ -39,41 +37,44 @@ const (
 	ToastError   ToastTone = "error"
 )
 
-// StatusSnapshot 聚合主屏与工具箱展示所需的实时状态快照。
+// StatusSnapshot 聚合宽屏双栏主看板与 IT 运维工具所需的实时状态、硬件配置单与磁盘分区快照。
 type StatusSnapshot struct {
-	PortableMode    bool                  `json:"portableMode"`
-	ServiceRunning  bool                  `json:"serviceRunning"`
-	Online          bool                  `json:"online"`
-	Connecting      bool                  `json:"connecting"`
-	Hostname        string                `json:"hostname"`
-	HardwareUUID    string                `json:"hardwareUuid"`
-	DeviceID        string                `json:"deviceId"`
-	MCMSAssetCode   string                `json:"mcmsAssetCode"`
-	GroupName       string                `json:"groupName"`
-	ServerURL       string                `json:"serverUrl"`
-	EnrollmentToken string                `json:"enrollmentToken"`
-	RTTMs           int64                 `json:"rttMs"`
-	PublicIP        string                `json:"publicIp"`
-	Version         string                `json:"version"`
-	LastError       string                `json:"lastError"`
-	DefaultPassword bool                  `json:"defaultPassword"`
-	KMSServer       string                `json:"kmsServer"`
-	BackupDest      string                `json:"backupDest"`
-	MigrationDest   string                `json:"migrationDest"`
-	Metrics         sysinfo.Metrics       `json:"metrics"`
-	WeChat          wechat.ArchiveSummary `json:"wechat"`
+	ServiceInstalled bool                    `json:"serviceInstalled"`
+	ServiceRunning   bool                    `json:"serviceRunning"`
+	Online           bool                    `json:"online"`
+	Connecting       bool                    `json:"connecting"`
+	Hostname         string                  `json:"hostname"`
+	HardwareUUID     string                  `json:"hardwareUuid"`
+	DeviceID         string                  `json:"deviceId"`
+	MCMSAssetCode    string                  `json:"mcmsAssetCode"`
+	GroupName        string                  `json:"groupName"`
+	ServerURL        string                  `json:"serverUrl"`
+	EnrollmentToken  string                  `json:"enrollmentToken"`
+	RTTMs            int64                   `json:"rttMs"`
+	PublicIP         string                  `json:"publicIp"`
+	Version          string                  `json:"version"`
+	LastError        string                  `json:"lastError"`
+	DefaultPassword  bool                    `json:"defaultPassword"`
+	KMSServer        string                  `json:"kmsServer"`
+	BackupDest       string                  `json:"backupDest"`
+	MigrationDest    string                  `json:"migrationDest"`
+	Profile          sysinfo.HardwareProfile `json:"profile"`
+	Metrics          sysinfo.Metrics         `json:"metrics"`
+	WeChat           wechat.ArchiveSummary   `json:"wechat"`
 }
 
-// Backend 将原生 mygo/ui 视图与系统服务 IPC / 便携运行时完全解耦，便于无头单测与零循环依赖。
+// Backend 将原生 mygo/ui 视图与系统服务 IPC / 独立桌面运行时完全解耦，便于无头单测与零循环依赖。
 type Backend interface {
 	GetStatus() StatusSnapshot
 	GetTheme() string
 	SetTheme(theme string) error
 	SyncNow(ctx context.Context) (string, error)
 	CheckUpdate(ctx context.Context) (string, error)
+	CopyDiagnosticSummary() error
+	InstallBackgroundService(ctx context.Context) error
 	MinimizeToTray()
 
-	// 本地 IT 运维口令鉴权（安装态启用；便携态免锁）
+	// 本地 IT 运维口令鉴权（服务守护态启用；未安装服务态直接可用）
 	VerifyAdminPassword(password string) bool
 	ChangeAdminPassword(oldPassword, newPassword string) error
 

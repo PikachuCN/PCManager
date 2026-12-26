@@ -1,17 +1,12 @@
 package wechat
 
 import (
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/glebarez/sqlite"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 var systemAccounts = map[string]struct{}{
@@ -53,21 +48,8 @@ type AccountContacts struct {
 	Contacts      []ContactRecord `json:"contacts"`
 }
 
-// openReadOnlySQLite 通过纯 Go 零 CGO 的 glebarez/sqlite 只读打开临时解密数据库。
-func openReadOnlySQLite(path string) (*sql.DB, error) {
-	// mode=ro + query_only 确保底层 SQLite 引擎绝对不执行写入
-	dsn := filepath.ToSlash(path) + "?_pragma=query_only(1)&_pragma=busy_timeout(3000)"
-	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Discard,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("打开只读 SQLite 数据库失败: %w", err)
-	}
-	return gdb.DB()
-}
-
-// ExtractContactsFromEncryptedDB 只读解密指定 contact.db 到临时文件并提取账号与真人好友，
-// 完成后立即删除临时明文文件，绝不改动源加密库。
+// ExtractContactsFromEncryptedDB 只读解密指定 contact.db 到临时文件并经纯 Go B-Tree 解析器提取好友，
+// 完成后立即删除临时明文文件，绝不改动源加密库，零外部 SQLite 依赖。
 func ExtractContactsFromEncryptedDB(accountDir, encryptedDB string, key []byte, keyHex string) (*AccountContacts, error) {
 	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("pcmanager-wx-contact-%d-%d.db", os.Getpid(), time.Now().UnixNano()))
 	defer RemovePlaintextDatabase(tmp)
@@ -78,9 +60,9 @@ func ExtractContactsFromEncryptedDB(accountDir, encryptedDB string, key []byte, 
 	return ReadContactsFromPlainDB(accountDir, tmp, keyHex)
 }
 
-// ReadContactsFromPlainDB 从明文 contact.db 提取受管微信号身份与真人好友列表。
+// ReadContactsFromPlainDB 使用零依赖纯 Go B-Tree 页解析器从明文 contact.db 提取账号与真人好友。
 func ReadContactsFromPlainDB(accountDir, plainDBPath, keyHex string) (*AccountContacts, error) {
-	db, err := openReadOnlySQLite(plainDBPath)
+	db, err := OpenReadOnlyBTree(plainDBPath)
 	if err != nil {
 		return nil, err
 	}
@@ -91,83 +73,76 @@ func ReadContactsFromPlainDB(accountDir, plainDBPath, keyHex string) (*AccountCo
 		WeChatVersion: 4,
 		KeyHex:        strings.ToUpper(strings.TrimSpace(keyHex)),
 	}
-	resolveSelfIdentity(db, acc)
-	if acc.WxID == "" {
-		acc.WxID = StripAccountDirSuffix(accountDir)
-		if acc.WxID == "" {
-			acc.WxID = accountDir
-		}
-	}
 
-	rows, err := db.Query(`
-		SELECT username, alias, nick_name, remark, description, small_head_url, extra_buffer
-		FROM contact
-		WHERE local_type = 1 AND verify_flag = 0
-		  AND username NOT LIKE 'gh_%'
-		  AND username NOT LIKE '%@chatroom'
-		  AND username NOT LIKE '%@openim'
-		  AND username <> ?`, acc.WxID)
-	if err != nil {
-		return nil, fmt.Errorf("查询 contact 表失败: %w", err)
+	selfCandidates := make([]string, 0, 2)
+	if stripped := StripAccountDirSuffix(accountDir); stripped != "" && stripped != accountDir {
+		selfCandidates = append(selfCandidates, stripped)
 	}
-	defer rows.Close()
+	selfCandidates = append(selfCandidates, accountDir)
 
-	for rows.Next() {
-		var username, alias, nick, remark, desc, avatar sql.NullString
-		var extra []byte
-		if err := rows.Scan(&username, &alias, &nick, &remark, &desc, &avatar, &extra); err != nil {
-			return nil, err
+	var allRows []ContactRecord
+	err = db.ScanTable("contact", func(row BTreeRow) bool {
+		username := strings.TrimSpace(row.String("username"))
+		if username == "" {
+			return true
 		}
-		wxID := strings.TrimSpace(username.String)
-		if wxID == "" {
-			continue
+		// 匹配当前登录受管号自身资料
+		for _, cand := range selfCandidates {
+			if username == cand {
+				acc.WxID = username
+				acc.Alias = row.String("alias")
+				acc.NickName = row.String("nick_name")
+				acc.Avatar = row.String("small_head_url")
+				return true
+			}
 		}
-		if _, isSys := systemAccounts[strings.ToLower(wxID)]; isSys {
-			continue
+
+		if row.Int64("local_type") != 1 || row.Int64("verify_flag") != 0 {
+			return true
 		}
-		gender, country, province, city := ParseExtraBuffer(extra)
-		acc.Contacts = append(acc.Contacts, ContactRecord{
-			WxID:        wxID,
-			Alias:       alias.String,
-			NickName:    nick.String,
-			Remark:      remark.String,
-			Description: desc.String,
-			Signature:   desc.String,
-			Avatar:      avatar.String,
+		lower := strings.ToLower(username)
+		if strings.HasPrefix(lower, "gh_") ||
+			strings.HasSuffix(lower, "@chatroom") ||
+			strings.HasSuffix(lower, "@openim") {
+			return true
+		}
+		if _, isSys := systemAccounts[lower]; isSys {
+			return true
+		}
+		gender, country, province, city := ParseExtraBuffer(row.Bytes("extra_buffer"))
+		desc := row.String("description")
+		allRows = append(allRows, ContactRecord{
+			WxID:        username,
+			Alias:       row.String("alias"),
+			NickName:    row.String("nick_name"),
+			Remark:      row.String("remark"),
+			Description: desc,
+			Signature:   desc,
+			Avatar:      row.String("small_head_url"),
 			Gender:      gender,
 			Country:     country,
 			Province:    province,
 			City:        city,
 			Source:      "微信4.x",
 		})
+		return true
+	})
+	if err != nil {
+		return nil, fmt.Errorf("扫描 contact 表失败: %w", err)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return acc, nil
-}
 
-func resolveSelfIdentity(db *sql.DB, acc *AccountContacts) {
-	candidates := []string{}
-	if stripped := StripAccountDirSuffix(acc.AccountDir); stripped != "" && stripped != acc.AccountDir {
-		candidates = append(candidates, stripped)
-	}
-	candidates = append(candidates, acc.AccountDir)
-
-	for _, cand := range candidates {
-		var u, alias, nick, avatar sql.NullString
-		err := db.QueryRow(
-			`SELECT username, alias, nick_name, small_head_url FROM contact WHERE username = ? LIMIT 1`,
-			cand,
-		).Scan(&u, &alias, &nick, &avatar)
-		if err == nil && strings.TrimSpace(u.String) != "" {
-			acc.WxID = strings.TrimSpace(u.String)
-			acc.Alias = alias.String
-			acc.NickName = nick.String
-			acc.Avatar = avatar.String
-			return
+	if acc.WxID == "" {
+		acc.WxID = StripAccountDirSuffix(accountDir)
+		if acc.WxID == "" {
+			acc.WxID = accountDir
 		}
 	}
+	for _, ct := range allRows {
+		if ct.WxID != acc.WxID {
+			acc.Contacts = append(acc.Contacts, ct)
+		}
+	}
+	return acc, nil
 }
 
 // ParseExtraBuffer 解析微信 contact.extra_buffer 的 protobuf 二进制字段：

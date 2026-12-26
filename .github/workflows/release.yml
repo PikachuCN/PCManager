@@ -234,9 +234,16 @@ jobs:
 
           Push-Location client
           try {
-            go vet ./...
+            $dbHits = Select-String -Path "go.mod" -Pattern "(?i)(sqlite|gorm|modernc\.org)" -ErrorAction SilentlyContinue
+            if ($dbHits) {
+              Write-Error "Client violated zero-SQLite/zero-GORM redline in client/go.mod"
+              exit 1
+            }
+
+            $buildTags = "mygo_nowebview,mygo_noinspector,mygo_nodownload"
+            go vet -tags $buildTags ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            go test -v -count=1 ./...
+            go test -tags $buildTags -v -count=1 ./...
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             $ldflags = "-s -w -H=windowsgui" +
@@ -251,8 +258,13 @@ jobs:
               $env:GOOS = "windows"
               $env:GOARCH = $arch
               $outExe = "..\dist\PCManager-Agent-$($env:VERSION)-windows-$arch.exe"
-              go build -trimpath -ldflags="$ldflags" -o $outExe ./cmd/pcmanager-agent
+              go build -trimpath -tags $buildTags -ldflags="$ldflags" -o $outExe ./cmd/pcmanager-agent
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $exeItem = Get-Item $outExe
+              if ($exeItem.Length -ge 15MB) {
+                Write-Error "Release client ($arch) size $([math]::Round($exeItem.Length / 1MB, 2)) MB exceeds 15 MB redline!"
+                exit 1
+              }
             }
           }
           finally {

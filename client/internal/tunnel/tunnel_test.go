@@ -53,6 +53,7 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 		mu              sync.Mutex
 		gotHeartbeat    bool
 		gotSnapshotAck  bool
+		gotNetDiagAck   bool
 		gotDesktopVid   bool
 		gotEventHandled bool
 		gotBrandEvent   string
@@ -155,6 +156,20 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 				mu.Unlock()
 			}
 
+			// 2b. 服务端下发 net_diagnose RPC 请求并校验响应
+			_ = WriteRPCFrame(ctrlStream, &RPCFrame{
+				ID:      "netdiag-req-1",
+				Type:    "request",
+				Action:  ActionNetDiagnose,
+				Payload: json.RawMessage(`{"runLinkCheck":true,"tcpProbeTarget":"127.0.0.1:80"}`),
+			})
+			ndResp, err := ReadRPCFrame(ctrlStream)
+			if err == nil && ndResp.Type == "response" && ndResp.ID == "netdiag-req-1" && ndResp.OK && len(ndResp.Payload) > 0 {
+				mu.Lock()
+				gotNetDiagAck = true
+				mu.Unlock()
+			}
+
 			// 3. 服务端按需打开 0x02 DESKTOP_STREAM 并读取一帧带 8B 头的视频帧
 			deskStream, err := sess.OpenStream()
 			if err == nil {
@@ -226,6 +241,9 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 			if action == ActionCaptureSnapshot {
 				return map[string]any{"format": "jpeg", "width": 640, "height": 400, "data": "/9j/"}, nil
 			}
+			if action == ActionNetDiagnose {
+				return map[string]any{"checkedAt": "2026-12-26T14:00:00Z", "topology": map[string]any{"gatewayIp": "192.168.10.1"}}, nil
+			}
 			return nil, nil
 		},
 		OnDesktopStream: func(_ context.Context, stream io.ReadWriteCloser) {
@@ -260,8 +278,8 @@ func TestSmuxV2ClientLoopbackEnrollRPCAndDesktopStream(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if !gotHeartbeat || !gotEventHandled || !gotSnapshotAck || !gotDesktopVid || gotBrandEvent != "智维终端" {
-		t.Fatalf("Smux 回环未全部通过: hb=%v evt=%v snap=%v desktop=%v brandEvt=%q", gotHeartbeat, gotEventHandled, gotSnapshotAck, gotDesktopVid, gotBrandEvent)
+	if !gotHeartbeat || !gotEventHandled || !gotSnapshotAck || !gotNetDiagAck || !gotDesktopVid || gotBrandEvent != "智维终端" {
+		t.Fatalf("Smux 回环未全部通过: hb=%v evt=%v snap=%v netdiag=%v desktop=%v brandEvt=%q", gotHeartbeat, gotEventHandled, gotSnapshotAck, gotNetDiagAck, gotDesktopVid, gotBrandEvent)
 	}
 	if len(brandCallbacks) < 2 || brandCallbacks[0] != "星辰桌面管家" || brandCallbacks[1] != "云帆运维助手" {
 		t.Fatalf("enroll 与 heartbeat ACK 品牌名回调序列异常: %+v", brandCallbacks)

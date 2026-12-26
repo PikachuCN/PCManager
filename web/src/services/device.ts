@@ -91,6 +91,12 @@ export function listDeviceCommands(id: number | string, params?: Record<string, 
   return apiGet<API.PageData<API.DeviceCommand>>(`/api/v1/devices/${id}/commands`, params);
 }
 
+export function diagnoseDeviceNetwork(id: number | string, data: API.NetDiagnoseRequest) {
+  return apiPost<API.NetDiagnoseReport>(`/api/v1/devices/${id}/net-diagnose`, data, {
+    timeout: 60000,
+  });
+}
+
 export function sendBatchDeviceCommand(payload: {
   deviceIds?: number[];
   groupId?: number;

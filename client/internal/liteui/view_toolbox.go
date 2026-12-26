@@ -19,7 +19,7 @@ func navMeta(nav NavSection) (title, subtitle string) {
 	case NavActivation:
 		return "系统激活", "查询 Windows 系统授权状态并执行企业 KMS 激活（GBK/ANSI 零乱码）"
 	case NavNetDiag:
-		return "网络诊断", "Win32 iphlpapi 免提权 ICMP 连续测速与原生 GPU 延迟折线图"
+		return "网络诊断", "网关/百兆降速识别、四层全链路体检、TCP 端口检测、连续 Ping 与双模流式网速测试"
 	case NavServer:
 		return "服务器配置", "管理接入地址、注册口令、本地运维口令与最近运行日志"
 	default:
@@ -528,47 +528,326 @@ func (c *Controller) renderActivationSection(ctx *ui.Context, snap viewSnapshot,
 }
 
 func (c *Controller) renderNetDiagSection(ctx *ui.Context, snap viewSnapshot, p Palette) {
-	st := snap.pingStats
+	activeTab := snap.netTab
+	if activeTab == "" {
+		activeTab = NetTabLinkCheck
+	}
+
 	ui.Column(ctx).
 		Grow(1).
 		MinHeight(0).
 		FillWidth().
-		Padding(12, 14).
-		Gap(10).
-		Radius(10).
-		Background(p.CardBg).
-		Border(1, p.Border).
+		Gap(8).
+		Children(func() {
+			// 顶部三段式视图切换 + 右侧「刷新网卡」与「一键刷新 DNS」常驻工具条
+			ui.Row(ctx).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				tabs := []struct {
+					tab   NetDiagTab
+					text  string
+					label string
+				}{
+					{NetTabLinkCheck, "全链路体检", "网络视图-全链路体检"},
+					{NetTabPing, "连续 Ping (含网关)", "网络视图-连续Ping"},
+					{NetTabSpeedTest, "网速测试", "网络视图-网速测试"},
+				}
+				ui.Row(ctx).Padding(2).Gap(3).Radius(8).Background(p.CardBg).Border(1, p.Border).Children(func() {
+					for _, item := range tabs {
+						it := item
+						active := activeTab == it.tab
+						bg := ui.Transparent
+						border := ui.Transparent
+						txtCol := p.TextSecondary
+						weight := 500
+						if active {
+							bg = p.AccentBg
+							border = p.AccentBorder
+							txtCol = p.Accent
+							weight = 600
+						}
+						btn := ui.ButtonBase(ctx).
+							Height(26).PaddingX(10).Radius(6).Background(bg).Border(1, border).Cursor(ui.CursorPointer).Label(it.label)
+						if btn.Hovered() && !active {
+							btn.Background(p.InsetBg)
+						}
+						btn.Children(func() {
+							ui.Text(ctx, it.text).FontSize(11).FontWeight(weight).TextColor(txtCol).SingleLine()
+						})
+						if btn.Clicked() && !active {
+							c.SelectNetTab(it.tab)
+						}
+					}
+				})
+
+				ui.Spacer(ctx)
+
+				refBtn := ui.ButtonBase(ctx).
+					Height(28).PaddingX(9).Radius(7).Gap(4).Background(p.CardBg).Border(1, p.Border).Cursor(ui.CursorPointer).Label("刷新网卡信息")
+				if refBtn.Hovered() {
+					refBtn.Background(p.CardBgHover)
+				}
+				refBtn.Children(func() {
+					ui.Icon(ctx, iconRefresh).Size(11, 11).TextColor(p.TextSecondary)
+					ui.Text(ctx, "刷新网卡").FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
+				})
+				if refBtn.Clicked() {
+					c.triggerRefreshTopology()
+				}
+
+				dnsBusy := snap.busyAction == "flush-dns"
+				dnsBtn := ui.ButtonBase(ctx).
+					Height(28).PaddingX(10).Radius(7).Background(p.CardBg).Border(1, p.BorderStrong).Cursor(ui.CursorPointer).
+					Disabled(dnsBusy).Label("一键刷新DNS")
+				if dnsBtn.Hovered() && !dnsBusy {
+					dnsBtn.Background(p.CardBgHover)
+				}
+				dnsLbl := "一键刷新 DNS"
+				if dnsBusy {
+					dnsLbl = "刷新中..."
+				}
+				dnsBtn.Children(func() {
+					ui.Text(ctx, dnsLbl).FontSize(10.5).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
+				})
+				if dnsBtn.Clicked() {
+					c.triggerFlushDNS()
+				}
+			})
+
+			switch activeTab {
+			case NetTabPing:
+				c.renderNetPingSubView(ctx, snap, p)
+			case NetTabSpeedTest:
+				c.renderNetSpeedSubView(ctx, snap, p)
+			default:
+				c.renderNetLinkCheckSubView(ctx, snap, p)
+			}
+		})
+}
+
+func (c *Controller) renderNetLinkCheckSubView(ctx *ui.Context, snap viewSnapshot, p Palette) {
+	topo := ops.NetworkTopology{}
+	if snap.netTopology != nil {
+		topo = *snap.netTopology
+	}
+
+	// 1. 本机网卡与默认网关拓扑信息卡
+	ui.Column(ctx).
+		FillWidth().Padding(10, 12).Gap(6).Radius(10).Background(p.CardBg).Border(1, p.Border).
 		Children(func() {
 			ui.Row(ctx).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Row(ctx).Grow(1).MinWidth(0).Height(32).PaddingX(9).Radius(7).Background(p.InsetBg).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
-					ui.TextInputBase(ctx, &c.pingHostInput).Placeholder("输入 IP 或域名，如 223.5.5.5").Grow(1).MinWidth(0).FontSize(12).Label("测速主机输入框")
+				adapterTitle := nonEmpty(topo.AdapterName, nonEmpty(topo.Description, "未检测到活动网卡"))
+				ui.Text(ctx, adapterTitle).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine().Ellipsis("...")
+
+				ui.Box(ctx).Padding(1, 6).Radius(4).Background(p.InsetBg).Border(1, p.Border).Shrink(0).Children(func() {
+					ui.Text(ctx, ops.InterfaceTypeLabel(topo.InterfaceType)).FontSize(10).TextColor(p.TextSecondary).SingleLine()
 				})
-				for _, preset := range []string{"223.5.5.5", "114.114.114.114", "119.29.29.29"} {
-					host := preset
+
+				if topo.LinkSpeedMbps > 0 {
+					spBg := p.EmeraldBg
+					spBorder := p.EmeraldBorder
+					spCol := p.Emerald
+					spTxt := fmt.Sprintf("%d Mbps", topo.LinkSpeedMbps)
+					if topo.LinkDegraded {
+						spBg = p.AmberBg
+						spBorder = p.AmberBorder
+						spCol = p.Amber
+						spTxt = fmt.Sprintf("%d Mbps 百兆降速", topo.LinkSpeedMbps)
+					}
+					ui.Box(ctx).Padding(1, 6).Radius(4).Background(spBg).Border(1, spBorder).Shrink(0).Children(func() {
+						ui.Text(ctx, spTxt).FontSize(10).FontWeight(600).TextColor(spCol).SingleLine()
+					})
+				}
+
+				ui.Spacer(ctx)
+
+				checkBusy := snap.busyAction == "link-check"
+				checkBtn := ui.ButtonBase(ctx).
+					Height(28).PaddingX(12).Radius(7).Background(p.AccentBg).Border(1, p.AccentBorder).Cursor(ui.CursorPointer).
+					Disabled(checkBusy).Label("开始四层体检")
+				if checkBtn.Hovered() && !checkBusy {
+					checkBtn.Border(1, p.Accent)
+				}
+				chkText := "一键开始四层体检"
+				if checkBusy {
+					chkText = "体检探测中..."
+				}
+				checkBtn.Children(func() {
+					ui.Text(ctx, chkText).FontSize(11).FontWeight(600).TextColor(p.Accent).SingleLine()
+				})
+				if checkBtn.Clicked() {
+					c.triggerRunLinkCheck()
+				}
+			})
+
+			ipDisp := nonEmpty(topo.LocalIP, "--")
+			if topo.CIDRPrefix > 0 && topo.LocalIP != "" {
+				ipDisp = fmt.Sprintf("%s/%d", topo.LocalIP, topo.CIDRPrefix)
+			}
+			dnsDisp := "--"
+			if len(topo.DNSServers) > 0 {
+				dnsDisp = strings.Join(topo.DNSServers, ", ")
+			}
+			metaLine := fmt.Sprintf("本机 IP: %s  ·  默认网关: %s  ·  DNS: %s  ·  MAC: %s",
+				ipDisp, nonEmpty(topo.GatewayIP, "--"), dnsDisp, nonEmpty(topo.MACAddress, "--"))
+			ui.Text(ctx, metaLine).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Ellipsis("...").Tooltip(metaLine)
+
+			if topo.LinkDegraded && topo.LinkWarning != "" {
+				ui.Text(ctx, "链路告警："+topo.LinkWarning).FontSize(10.5).FontWeight(500).TextColor(p.Amber).SingleLine().Ellipsis("...")
+			}
+		})
+
+	// 2. 四层全链路逐跳体检状态卡 + 定界结论
+	ui.Column(ctx).
+		Grow(1).MinHeight(0).FillWidth().Padding(10, 12).Gap(8).Radius(10).Background(p.CardBg).Border(1, p.Border).
+		Children(func() {
+			if lc := snap.linkCheck; lc != nil {
+				vBg, vBorder, vCol := p.EmeraldBg, p.EmeraldBorder, p.Emerald
+				if lc.Verdict == "warn" {
+					vBg, vBorder, vCol = p.AmberBg, p.AmberBorder, p.Amber
+				} else if lc.Verdict == "fail" {
+					vBg, vBorder, vCol = p.RoseBg, p.RoseBorder, p.Rose
+				}
+				ui.Column(ctx).FillWidth().Padding(7, 10).Gap(2).Radius(7).Background(vBg).Border(1, vBorder).Children(func() {
+					ui.Text(ctx, lc.Summary).FontSize(11.5).FontWeight(600).TextColor(vCol).SingleLine().Ellipsis("...")
+					ui.Text(ctx, lc.Advice).FontSize(10.5).TextColor(p.TextSecondary).SingleLine().Ellipsis("...").Tooltip(lc.Advice)
+				})
+
+				ui.Row(ctx).Grow(1).MinHeight(0).FillWidth().Gap(8).Children(func() {
+					for _, h := range lc.Hops {
+						c.renderLinkHopCard(ctx, p, h)
+					}
+				})
+			} else {
+				ui.Row(ctx).Grow(1).MinHeight(0).FillWidth().Gap(8).Children(func() {
+					placeholders := []ops.HopCheckResult{
+						{Layer: ops.LayerGateway, Title: "L1 默认网关", Target: nonEmpty(topo.GatewayIP, "待检测"), Status: "skip", Detail: "探测本机到默认网关的局域网延迟与丢包"},
+						{Layer: ops.LayerDNS, Title: "L2 DNS 解析", Target: firstOrFallback(topo.DNSServers, "系统 DNS"), Status: "skip", Detail: "验证首选 DNS 响应与公共域名解析耗时"},
+						{Layer: ops.LayerServer, Title: "L3 管理服务端", Target: nonEmpty(ops.ExtractHostFromURL(snap.status.ServerURL), "未配置"), Status: "skip", Detail: "校验本机到管理服务端的 HTTP 握手连通性"},
+						{Layer: ops.LayerInternet, Title: "L4 公共互联网", Target: "223.5.5.5 / HTTP", Status: "skip", Detail: "检测公网 IP 与 HTTP 204 外网访问能力"},
+					}
+					for _, ph := range placeholders {
+						c.renderLinkHopCard(ctx, p, ph)
+					}
+				})
+			}
+		})
+
+	// 3. 底部 TCP 端口连通检测条
+	ui.Column(ctx).
+		FillWidth().Padding(9, 12).Gap(6).Radius(10).Background(p.CardBg).Border(1, p.Border).
+		Children(func() {
+			ui.Row(ctx).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(ctx, "TCP 端口探测").FontSize(11).FontWeight(600).TextColor(p.TextPrimary).Shrink(0)
+				ui.Row(ctx).Grow(1).MinWidth(130).Height(28).PaddingX(8).Radius(6).Background(p.InsetBg).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+					ui.TextInputBase(ctx, &c.tcpTargetInput).Placeholder("主机:端口，如 192.168.1.1:80").Grow(1).MinWidth(0).FontSize(11.5).Label("TCP端口输入框")
+				})
+
+				gwHost := nonEmpty(topo.GatewayIP, "192.168.1.1")
+				presets := []struct {
+					label  string
+					target string
+				}{
+					{"网关:80", gwHost + ":80"},
+					{"445 共享", gwHost + ":445"},
+					{"3389 远桌", "127.0.0.1:3389"},
+					{"9100 打印", gwHost + ":9100"},
+					{"443", "www.baidu.com:443"},
+				}
+				for _, pr := range presets {
+					item := pr
 					pBtn := ui.ButtonBase(ctx).
-						Height(30).PaddingX(8).Radius(6).Background(p.InsetBg).Border(1, p.Border).Cursor(ui.CursorPointer).
-						Label("测速预设-" + host)
+						Height(26).PaddingX(7).Radius(5).Background(p.InsetBg).Border(1, p.Border).Cursor(ui.CursorPointer).
+						Label("TCP预设-" + item.label)
 					if pBtn.Hovered() {
 						pBtn.Background(p.InsetBgHover)
 					}
 					pBtn.Children(func() {
-						ui.Text(ctx, host).FontSize(10.5).TextColor(p.TextSecondary).SingleLine()
+						ui.Text(ctx, item.label).FontSize(10).TextColor(p.TextSecondary).SingleLine()
 					})
 					if pBtn.Clicked() {
-						c.pingHostInput = host
+						c.tcpTargetInput = item.target
 						c.Invalidate()
 					}
 				}
 
-				bg := p.EmeraldBg
-				border := p.EmeraldBorder
-				txtCol := p.Emerald
-				btnLabel := "开始测速"
+				probeBusy := snap.busyAction == "tcp-probe"
+				probeBtn := ui.ButtonBase(ctx).
+					Height(28).PaddingX(10).Radius(6).Background(p.AccentBg).Border(1, p.AccentBorder).Cursor(ui.CursorPointer).
+					Disabled(probeBusy).Label("探测TCP端口")
+				probeBtn.Children(func() {
+					txt := "探测端口"
+					if probeBusy {
+						txt = "探测中..."
+					}
+					ui.Text(ctx, txt).FontSize(11).FontWeight(600).TextColor(p.Accent).SingleLine()
+				})
+				if probeBtn.Clicked() {
+					c.triggerProbeTCP()
+				}
+			})
+
+			if tp := snap.tcpProbe; tp != nil {
+				col := p.Rose
+				msg := fmt.Sprintf("探测结果：%s 不可达（%d/%d）· %s", tp.Target, tp.Succeeded, tp.Attempts, nonEmpty(tp.Error, "连接失败"))
+				if tp.Reachable {
+					col = p.Emerald
+					msg = fmt.Sprintf("探测结果：%s 端口开放可达（%d/%d 成功，平均握手 %.1f ms）", tp.Target, tp.Succeeded, tp.Attempts, tp.AvgLatencyMs)
+				}
+				ui.Text(ctx, msg).FontSize(10.5).FontWeight(500).TextColor(col).SingleLine().Ellipsis("...")
+			}
+		})
+}
+
+func (c *Controller) renderLinkHopCard(ctx *ui.Context, p Palette, h ops.HopCheckResult) {
+	badgeTxt, bg, border, col := "待检", p.InsetBg, p.Border, p.TextMuted
+	switch h.Status {
+	case "ok":
+		badgeTxt, bg, border, col = "正常", p.EmeraldBg, p.EmeraldBorder, p.Emerald
+	case "warn":
+		badgeTxt, bg, border, col = "告警", p.AmberBg, p.AmberBorder, p.Amber
+	case "fail":
+		badgeTxt, bg, border, col = "异常", p.RoseBg, p.RoseBorder, p.Rose
+	case "skip":
+		badgeTxt = "待检"
+	}
+
+	ui.Column(ctx).
+		Grow(1).MinWidth(0).FillHeight().Padding(9, 10).Gap(5).Radius(8).Background(p.InsetBg).Border(1, p.Border).
+		Children(func() {
+			ui.Row(ctx).FillWidth().AlignItems(ui.Center).Gap(4).Children(func() {
+				ui.Text(ctx, h.Title).FontSize(11.5).FontWeight(600).TextColor(p.TextPrimary).SingleLine().Ellipsis("...").Grow(1).MinWidth(0)
+				ui.Box(ctx).Padding(1, 5).Radius(4).Background(bg).Border(1, border).Shrink(0).Children(func() {
+					ui.Text(ctx, badgeTxt).FontSize(9.5).FontWeight(600).TextColor(col).SingleLine()
+				})
+			})
+			ui.Text(ctx, nonEmpty(h.Target, "--")).FontSize(10).TextColor(p.TextSecondary).SingleLine().Ellipsis("...")
+			if h.LatencyMs > 0 || h.LossPercent > 0 {
+				ui.Text(ctx, fmt.Sprintf("耗时 %.1f ms · 丢包 %.0f%%", h.LatencyMs, h.LossPercent)).
+					FontSize(10).FontWeight(600).TextColor(col).SingleLine()
+			}
+			ui.Text(ctx, h.Detail).FontSize(10).TextColor(p.TextMuted).Tooltip(h.Detail)
+		})
+}
+
+func (c *Controller) renderNetPingSubView(ctx *ui.Context, snap viewSnapshot, p Palette) {
+	st := snap.pingStats
+	topo := ops.NetworkTopology{}
+	if snap.netTopology != nil {
+		topo = *snap.netTopology
+	}
+	serverHost := ops.ExtractHostFromURL(snap.status.ServerURL)
+
+	ui.Column(ctx).
+		Grow(1).MinHeight(0).FillWidth().Padding(11, 13).Gap(8).Radius(10).Background(p.CardBg).Border(1, p.Border).
+		Children(func() {
+			// 目标输入 + 开始/停止按钮
+			ui.Row(ctx).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(ctx).Grow(1).MinWidth(0).Height(32).PaddingX(9).Radius(7).Background(p.InsetBg).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+					ui.TextInputBase(ctx, &c.pingHostInput).Placeholder("输入 IP 或域名，或点击下方默认网关/DNS 快捷目标").Grow(1).MinWidth(0).FontSize(12).Label("测速主机输入框")
+				})
+
+				bg, border, txtCol, btnLabel := p.EmeraldBg, p.EmeraldBorder, p.Emerald, "开始测速"
 				if snap.pingRunning {
-					bg = p.RoseBg
-					border = p.RoseBorder
-					txtCol = p.Rose
-					btnLabel = "停止测速"
+					bg, border, txtCol, btnLabel = p.RoseBg, p.RoseBorder, p.Rose, "停止测速"
 				}
 				pingBtn := ui.ButtonBase(ctx).
 					Height(32).PaddingX(14).Radius(7).Background(bg).Border(1, border).Cursor(ui.CursorPointer).Label("切换ICMP测速")
@@ -580,20 +859,81 @@ func (c *Controller) renderNetDiagSection(ctx *ui.Context, snap viewSnapshot, p 
 				}
 			})
 
-			// 宽幅原生 GPU 自绘延迟折线图（StrokePolyline + 网格基准线）
+			// 动态一键快捷目标：默认网关 / 本机 DNS / 管理服务端 / 公共 DNS
+			type pingPreset struct {
+				text   string
+				host   string
+				label  string
+				accent bool
+			}
+			var presets []pingPreset
+			if topo.GatewayIP != "" {
+				presets = append(presets, pingPreset{
+					text:   fmt.Sprintf("默认网关 (%s)", topo.GatewayIP),
+					host:   topo.GatewayIP,
+					label:  "Ping目标-默认网关",
+					accent: true,
+				})
+			}
+			if len(topo.DNSServers) > 0 {
+				presets = append(presets, pingPreset{
+					text:  fmt.Sprintf("本机 DNS (%s)", topo.DNSServers[0]),
+					host:  topo.DNSServers[0],
+					label: "Ping目标-本机DNS",
+				})
+			}
+			if serverHost != "" {
+				presets = append(presets, pingPreset{
+					text:  "管理服务端 (" + serverHost + ")",
+					host:  serverHost,
+					label: "Ping目标-管理服务端",
+				})
+			}
+			presets = append(presets,
+				pingPreset{text: "223.5.5.5", host: "223.5.5.5", label: "测速预设-223.5.5.5"},
+				pingPreset{text: "114.114.114.114", host: "114.114.114.114", label: "测速预设-114.114.114.114"},
+			)
+
+			ui.Row(ctx).FillWidth().Gap(5).Wrap().Children(func() {
+				for _, pr := range presets {
+					item := pr
+					chipBg := p.InsetBg
+					chipBorder := p.Border
+					chipCol := p.TextSecondary
+					if item.accent {
+						chipBg = p.AccentBg
+						chipBorder = p.AccentBorder
+						chipCol = p.Accent
+					}
+					pBtn := ui.ButtonBase(ctx).
+						Height(25).PaddingX(8).Radius(6).Background(chipBg).Border(1, chipBorder).Cursor(ui.CursorPointer).
+						Label(item.label)
+					if pBtn.Hovered() && !item.accent {
+						pBtn.Background(p.InsetBgHover)
+					}
+					pBtn.Children(func() {
+						ui.Text(ctx, item.text).FontSize(10.5).FontWeight(500).TextColor(chipCol).SingleLine()
+					})
+					if pBtn.Clicked() {
+						c.pingHostInput = item.host
+						if snap.pingRunning {
+							c.startPing()
+						} else {
+							c.Invalidate()
+						}
+					}
+				}
+			})
+
+			// 宽幅原生 GPU 自绘延迟折线图（含底部丢包红色断流柱标记）
 			ui.Box(ctx).
-				Grow(1).
-				MinHeight(180).
-				FillWidth().
-				Radius(8).
-				Background(p.InsetBg).
-				Border(1, p.Border).
+				Grow(1).MinHeight(150).FillWidth().Radius(8).Background(p.InsetBg).Border(1, p.Border).
 				Draw(func(pt *ui.Painter, r ui.Rect) {
 					drawPingSparkline(pt, r, st.Samples, p)
 				})
 
-			// 延迟与丢包统计栏
-			ui.Row(ctx).FillWidth().Gap(8).Children(func() {
+			// 延迟与丢包 6 项统计指标栏
+			ui.Row(ctx).FillWidth().Gap(7).Children(func() {
 				renderMetricChip(ctx, p, "当前延迟", fmtMs(st.LastMs))
 				renderMetricChip(ctx, p, "平均延迟", fmtMs(st.AvgMs))
 				renderMetricChip(ctx, p, "最大延迟", fmtMs(st.MaxMs))
@@ -601,6 +941,131 @@ func (c *Controller) renderNetDiagSection(ctx *ui.Context, snap viewSnapshot, p 
 				renderMetricChip(ctx, p, "丢包率", fmt.Sprintf("%.1f%%", st.LossPercent))
 				renderMetricChip(ctx, p, "解析地址", nonEmpty(st.ResolvedIP, "--"))
 			})
+		})
+}
+
+func (c *Controller) renderNetSpeedSubView(ctx *ui.Context, snap viewSnapshot, p Palette) {
+	mode := snap.speedMode
+	if mode != ops.SpeedModeServer {
+		mode = ops.SpeedModeInternet
+	}
+
+	var dlText, ulText, pingText, jitterText = "--", "--", "--", "--"
+	var providerText, noteText, errText string
+	if res := snap.speedResult; res != nil {
+		if res.DownloadMbps > 0 {
+			dlText = fmt.Sprintf("%.1f Mbps", res.DownloadMbps)
+		}
+		if res.UploadRestricted {
+			ulText = "受限"
+		} else if res.UploadMbps > 0 {
+			ulText = fmt.Sprintf("%.1f Mbps", res.UploadMbps)
+		}
+		if res.PingMs > 0 {
+			pingText = fmtMs(res.PingMs)
+		}
+		if res.JitterMs > 0 {
+			jitterText = fmtMs(res.JitterMs)
+		}
+		providerText = res.Provider
+		noteText = res.Note
+		errText = res.Error
+	} else if snap.speedRunning && snap.speedLiveMbps > 0 {
+		dlText = fmt.Sprintf("%.1f Mbps", snap.speedLiveMbps)
+	}
+
+	ui.Column(ctx).
+		Grow(1).MinHeight(0).FillWidth().Padding(11, 13).Gap(9).Radius(10).Background(p.CardBg).Border(1, p.Border).
+		Children(func() {
+			// 模式切换 + 当前阶段 + 开始/停止测速
+			ui.Row(ctx).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row(ctx).Padding(2).Gap(3).Radius(7).Background(p.InsetBg).Border(1, p.Border).Children(func() {
+					modes := []struct {
+						id    string
+						text  string
+						label string
+					}{
+						{ops.SpeedModeInternet, "外网宽带测速", "测速模式-外网"},
+						{ops.SpeedModeServer, "内网服务端测速", "测速模式-内网"},
+					}
+					for _, m := range modes {
+						item := m
+						active := mode == item.id
+						bg, border, col := ui.Transparent, ui.Transparent, p.TextSecondary
+						if active {
+							bg, border, col = p.AccentBg, p.AccentBorder, p.Accent
+						}
+						btn := ui.ButtonBase(ctx).
+							Height(26).PaddingX(10).Radius(5).Background(bg).Border(1, border).Cursor(ui.CursorPointer).Label(item.label)
+						btn.Children(func() {
+							ui.Text(ctx, item.text).FontSize(11).FontWeight(600).TextColor(col).SingleLine()
+						})
+						if btn.Clicked() && !active {
+							c.SelectSpeedMode(item.id)
+						}
+					}
+				})
+
+				stage := snap.speedStage
+				if stage == "" {
+					if mode == ops.SpeedModeServer {
+						stage = "零磁盘流式测速（实测本机到管理服务端内网吞吐）"
+					} else {
+						stage = "多源自动竞速择优（限时流式采样，随时可中断）"
+					}
+				}
+				if providerText != "" && !strings.Contains(stage, providerText) {
+					stage = providerText + " · " + stage
+				}
+				ui.Text(ctx, stage).FontSize(10.5).TextColor(p.TextMuted).SingleLine().Ellipsis("...").Grow(1).MinWidth(0)
+
+				btnBg, btnBorder, btnCol, btnText := p.EmeraldBg, p.EmeraldBorder, p.Emerald, "开始网速测试"
+				if snap.speedRunning {
+					btnBg, btnBorder, btnCol, btnText = p.RoseBg, p.RoseBorder, p.Rose, "停止测速"
+				}
+				spBtn := ui.ButtonBase(ctx).
+					Height(30).PaddingX(13).Radius(7).Background(btnBg).Border(1, btnBorder).Cursor(ui.CursorPointer).Label("切换带宽测速")
+				spBtn.Children(func() {
+					ui.Text(ctx, btnText).FontSize(11.5).FontWeight(600).TextColor(btnCol).SingleLine()
+				})
+				if spBtn.Clicked() {
+					c.triggerToggleSpeedTest()
+				}
+			})
+
+			// 四大核心仪表卡：下载 / 上传 / 基准延迟 / 抖动
+			ui.Row(ctx).FillWidth().Gap(8).Children(func() {
+				renderSpeedKPICard(ctx, p, "下载速率", dlText, p.Emerald)
+				renderSpeedKPICard(ctx, p, "上传速率", ulText, p.Accent)
+				renderSpeedKPICard(ctx, p, "基准延迟", pingText, p.TextPrimary)
+				renderSpeedKPICard(ctx, p, "网络抖动", jitterText, p.TextPrimary)
+			})
+
+			// 宽幅原生 GPU 实时速率采样曲线图
+			samples := snap.speedSamples
+			if len(samples) == 0 && snap.speedResult != nil {
+				samples = snap.speedResult.SamplesMbps
+			}
+			ui.Box(ctx).
+				Grow(1).MinHeight(140).FillWidth().Radius(8).Background(p.InsetBg).Border(1, p.Border).
+				Draw(func(pt *ui.Painter, r ui.Rect) {
+					drawSpeedSparkline(pt, r, samples, mode, p)
+				})
+
+			if errText != "" {
+				ui.Text(ctx, "测速异常："+errText).FontSize(10.5).TextColor(p.Rose).SingleLine().Ellipsis("...")
+			} else if noteText != "" {
+				ui.Text(ctx, "提示："+noteText).FontSize(10.5).TextColor(p.Amber).SingleLine().Ellipsis("...")
+			}
+		})
+}
+
+func renderSpeedKPICard(ctx *ui.Context, p Palette, title, value string, valCol ui.Color) {
+	ui.Column(ctx).
+		Grow(1).MinWidth(0).Padding(9, 10).Gap(3).Radius(8).Background(p.InsetBg).Border(1, p.Border).AlignItems(ui.Center).
+		Children(func() {
+			ui.Text(ctx, title).FontSize(10).TextColor(p.TextMuted).SingleLine()
+			ui.Text(ctx, value).FontSize(14).FontWeight(700).TextColor(valCol).SingleLine().Ellipsis("...")
 		})
 }
 
@@ -616,7 +1081,7 @@ func drawPingSparkline(pt *ui.Painter, r ui.Rect, samples []ops.PingSample, p Pa
 		pt.Line(r.X+padX, y, r.X+r.W-padX, y, 1, p.ChartGrid)
 	}
 	if len(samples) == 0 {
-		pt.Text(r.X+padX, r.Y+r.H/2-6, "点击「开始测速」绘制实时 ICMP 延迟曲线", 11.5, p.TextMuted)
+		pt.Text(r.X+padX, r.Y+r.H/2-6, "点击上方快捷目标（如默认网关）并「开始测速」绘制实时 ICMP 延迟曲线", 11, p.TextMuted)
 		return
 	}
 
@@ -646,7 +1111,9 @@ func drawPingSparkline(pt *ui.Painter, r ui.Rect, samples []ops.PingSample, p Pa
 		if !s.Success {
 			flushRun(run)
 			run = run[:0]
-			pt.Fill(ui.Rect{X: x - 2.5, Y: r.Y + r.H - padY - 5, W: 5, H: 5}, p.Rose, 2.5)
+			// 丢包断流红色标记柱（竖向淡红提示带 + 底部红柱）
+			pt.Fill(ui.Rect{X: x - 2, Y: r.Y + padY, W: 4, H: chartH}, p.RoseBg, 2)
+			pt.Fill(ui.Rect{X: x - 2.5, Y: r.Y + r.H - padY - 12, W: 5, H: 12}, p.Rose, 2)
 			continue
 		}
 		norm := float32(s.RTTMs / maxRTT)
@@ -657,7 +1124,79 @@ func drawPingSparkline(pt *ui.Painter, r ui.Rect, samples []ops.PingSample, p Pa
 		run = append(run, [2]float32{x, y})
 	}
 	flushRun(run)
-	pt.Text(r.X+padX, r.Y+4, fmt.Sprintf("峰值 %.0f ms", maxRTT), 10, p.TextMuted)
+	pt.Text(r.X+padX, r.Y+4, fmt.Sprintf("峰值 %.0f ms（红色标记柱 = 丢包）", maxRTT), 10, p.TextMuted)
+}
+
+func drawSpeedSparkline(pt *ui.Painter, r ui.Rect, samples []float64, mode string, p Palette) {
+	padX, padY := float32(12), float32(16)
+	chartW := r.W - padX*2
+	chartH := r.H - padY*2
+	if chartW <= 4 || chartH <= 4 {
+		return
+	}
+	for i := 0; i < 4; i++ {
+		y := r.Y + padY + chartH*float32(i)/3.0
+		pt.Line(r.X+padX, y, r.X+r.W-padX, y, 1, p.ChartGrid)
+	}
+	if len(samples) == 0 {
+		hint := "点击「开始网速测试」实时绘制流式下行速率曲线（Mbps）"
+		if mode == ops.SpeedModeServer {
+			hint = "点击「开始网速测试」实测本机到管理服务端内网链路吞吐曲线（Mbps）"
+		}
+		pt.Text(r.X+padX, r.Y+r.H/2-6, hint, 11, p.TextMuted)
+		return
+	}
+
+	maxMbps := 20.0
+	for _, v := range samples {
+		if v > maxMbps {
+			maxMbps = v
+		}
+	}
+	maxMbps = math.Ceil(maxMbps/20.0) * 20.0
+
+	denom := float32(len(samples) - 1)
+	if denom < 1 {
+		denom = 1
+	}
+	pts := make([][2]float32, 0, len(samples))
+	barW := chartW / float32(len(samples)+2)
+	if barW > 14 {
+		barW = 14
+	}
+	if barW < 3 {
+		barW = 3
+	}
+	for i, v := range samples {
+		x := r.X + padX + chartW*(float32(i)/denom)
+		norm := float32(v / maxMbps)
+		if norm > 1 {
+			norm = 1
+		}
+		if norm < 0 {
+			norm = 0
+		}
+		y := r.Y + padY + chartH*(1.0-norm)
+		// 轻柔柱状底影增强吞吐曲线视觉层次
+		barH := (r.Y + r.H - padY) - y
+		if barH > 1 {
+			pt.Fill(ui.Rect{X: x - barW/2, Y: y, W: barW, H: barH}, p.EmeraldBg, 2)
+		}
+		pts = append(pts, [2]float32{x, y})
+	}
+	if len(pts) >= 2 {
+		pt.StrokePolyline(pts, 2.2, p.ChartLine)
+	} else if len(pts) == 1 {
+		pt.Fill(ui.Rect{X: pts[0][0] - 3, Y: pts[0][1] - 3, W: 6, H: 6}, p.ChartLine, 3)
+	}
+	pt.Text(r.X+padX, r.Y+4, fmt.Sprintf("峰值标尺 %.0f Mbps（采样 %d 点）", maxMbps, len(samples)), 10, p.TextMuted)
+}
+
+func firstOrFallback(items []string, def string) string {
+	if len(items) > 0 && strings.TrimSpace(items[0]) != "" {
+		return items[0]
+	}
+	return def
 }
 
 func renderMetricChip(ctx *ui.Context, p Palette, title, val string) {

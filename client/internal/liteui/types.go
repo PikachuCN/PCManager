@@ -27,6 +27,15 @@ func IsToolNav(nav NavSection) bool {
 	return nav != NavHome
 }
 
+// NetDiagTab 表示「网络诊断」工作台内的三个子视图。
+type NetDiagTab string
+
+const (
+	NetTabLinkCheck NetDiagTab = "linkcheck"
+	NetTabPing      NetDiagTab = "ping"
+	NetTabSpeedTest NetDiagTab = "speedtest"
+)
+
 // ToastTone 表示内联提示条语义级别。
 type ToastTone string
 
@@ -95,8 +104,13 @@ type Backend interface {
 	QueryActivationStatus(ctx context.Context) (*ops.ActivationStatus, error)
 	RunKMSActivation(ctx context.Context, kmsServer string) (string, error)
 
-	// 4. 网络诊断（Win32 iphlpapi.dll 免提权 ICMP Ping）
+	// 4. 网络诊断（拓扑/四层全链路体检/DNS缓存刷新/TCP端口探测/ICMP Ping/双模流式网速测试）
+	GetNetworkTopology() ops.NetworkTopology
+	RunFullLinkCheck(ctx context.Context) ops.LinkCheckResult
+	FlushDNSCache() error
+	ProbeTCPPort(ctx context.Context, target string) ops.TCPProbeResult
 	PingHostOnce(host string) (rttMs float64, resolvedIP string, err error)
+	RunSpeedTest(ctx context.Context, mode string, onProgress func(ops.SpeedProgress)) ops.SpeedTestResult
 
 	// 5. 服务器配置与环形日志
 	SaveServerConfig(serverURL, token string) error

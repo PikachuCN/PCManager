@@ -40,6 +40,7 @@ const (
 	ActionOtaStatus        = "ota_status"
 	ActionSetControlBanner = "set_control_banner"
 	ActionUpdateBranding   = "update_branding"
+	ActionNetDiagnose      = "net_diagnose"
 	ActionWxDbKeyReport    = "wx_db_key_report"
 	ActionWxSyncContacts   = "wx_sync_contacts"
 	ActionWxSyncMessages   = "wx_sync_messages"

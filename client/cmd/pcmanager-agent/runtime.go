@@ -715,6 +715,17 @@ func handleTunnelRPC(
 		}
 		return map[string]any{"agentBrandName": cleaned, "applied": true}, nil
 
+	case tunnel.ActionNetDiagnose:
+		var req ops.NetDiagnoseRequest
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &req); err != nil {
+				return nil, err
+			}
+		}
+		cfg := store.Get()
+		report := ops.RunNetDiagnose(ctx, req, cfg.ServerURL, cfg.DeviceID, cfg.DeviceSecret)
+		return report, nil
+
 	case tunnel.ActionSetControlBanner:
 		if !portable && ipcSrv != nil {
 			_, err := ipcSrv.CallTray(ctx, ipc.ActionSetControlBanner, payload)
@@ -1341,8 +1352,50 @@ func (b *agentUIBackend) RunKMSActivation(ctx context.Context, kmsServer string)
 	return ops.ActivateKMS(ctx, kmsServer, "", nil)
 }
 
+func (b *agentUIBackend) GetNetworkTopology() ops.NetworkTopology {
+	return ops.GetNetworkTopology()
+}
+
+func (b *agentUIBackend) RunFullLinkCheck(ctx context.Context) ops.LinkCheckResult {
+	st := b.GetStatus()
+	return ops.RunFullLinkCheck(ctx, st.ServerURL)
+}
+
+func (b *agentUIBackend) FlushDNSCache() error {
+	return ops.FlushDNSCache()
+}
+
+func (b *agentUIBackend) ProbeTCPPort(ctx context.Context, target string) ops.TCPProbeResult {
+	return ops.ProbeTCPPort(ctx, target, 3, 2*time.Second)
+}
+
 func (b *agentUIBackend) PingHostOnce(host string) (float64, string, error) {
 	return ops.PingICMP(host, 1500*time.Millisecond)
+}
+
+func (b *agentUIBackend) RunSpeedTest(ctx context.Context, mode string, onProgress func(ops.SpeedProgress)) ops.SpeedTestResult {
+	cfg := b.store.Get()
+	// 服务守护态下若系统服务刚完成首次注册，从磁盘重读最新一机一密凭据供内网测速鉴权使用
+	if b.isServiceInstalled() && (cfg.DeviceID == "" || cfg.DeviceSecret == "") {
+		if latest, err := config.OpenStore(b.store.Path(), buildDefaults()); err == nil {
+			cfg = latest.Get()
+		}
+	}
+	st := b.GetStatus()
+	serverURL := cfg.ServerURL
+	if strings.TrimSpace(st.ServerURL) != "" {
+		serverURL = st.ServerURL
+	}
+	deviceID := cfg.DeviceID
+	if strings.TrimSpace(st.DeviceID) != "" {
+		deviceID = st.DeviceID
+	}
+	return ops.RunSpeedTest(ctx, ops.SpeedTestOptions{
+		Mode:         mode,
+		ServerURL:    serverURL,
+		DeviceID:     deviceID,
+		DeviceSecret: cfg.DeviceSecret,
+	}, onProgress)
 }
 
 func (b *agentUIBackend) SaveServerConfig(serverURL, token string) error {

@@ -27,6 +27,7 @@ const (
 	ActionCheckUpdate        = "check_update"
 	ActionUpdateServerConfig = "update_server_config"
 	ActionUpdateBranding     = "update_branding"
+	ActionNetDiagnose        = "net_diagnose"
 	ActionVerifyPassword     = "verify_password"
 	ActionChangePassword     = "change_password"
 	ActionCaptureSnapshot    = "capture_snapshot"

@@ -163,6 +163,7 @@ flowchart LR
 | `update_branding` | Server → Agent | `event` | 管理员在后台修改企业定制客户端软件名称后实时广播下发（payload `{ "agentBrandName": "..." }`）；客户端持久化至本地配置并经 Named Pipe IPC 1 秒内热刷新窗口标题栏、托盘提示与菜单，**不改变** SCM 服务名 `PCManagerService` 与命名管道路径 |
 | `capture_snapshot` | Server → Agent | `req`/`resp` | 设备墙按需抓拍单帧缩略图（默认 16:10，~25KB JPEG Base64 + 宽高 + 时间戳），锁屏无画面返回 `locked: true` |
 | `exec_command` | Server → Agent | `req`/`resp` | 下发远程 PowerShell/CMD/内置运维指令（支持超时与输出截断限制） |
+| `net_diagnose` | Server → Agent | `req`/`resp` | 远程一键网络体检与测速（请求 `{ runLinkCheck, runSpeedTest, speedMode: "server"|"internet", tcpProbeTarget }`，返回 `NetDiagnoseReport`：本机网卡/网关/DNS/百兆降速识别、L1~L4 四层逐跳定界、TCP 端口探测与双模流式测速结果） |
 | `command_result` | Agent → Server | `event` | 异步上报长耗时命令执行退出码与标准输出/错误 |
 | `push_policy` | Server → Agent | `req`/`resp` | 推送设备分组审计策略（定时截屏周期、敏感前台窗口标题关键词、强制远控提示条策略） |
 | `audit_shot` | Agent → Server | `event` | 上报策略触发的审计截屏（JPEG Base64、触发原因、前台窗口标题） |
@@ -262,6 +263,7 @@ flowchart LR
 | | `GET /api/v1/devices` / `GET /api/v1/devices/:id` | `device:list` / `device:detail` | 分页台账与单机详情（含硬件、MCMS、微信摘要） |
 | | `PUT /api/v1/devices/:id` / `DELETE /api/v1/devices/:id` | `device:edit` / `device:delete` | 编辑备注/分组/OTA 通道；永久删除设备 |
 | | `POST /api/v1/devices/:id/commands` & `GET /api/v1/devices/:id/commands` | `device:command` | 下发远程命令与查询历史输出 |
+| | `POST /api/v1/devices/:id/net-diagnose` | `device:command` | 经 Smux `net_diagnose` 远程发起四层全链路体检、TCP 端口探测与内/外网双模测速（离线返回 409，同步记入命令历史与审计日志） |
 | | `POST /api/v1/devices/batch/commands` & `/batch/ota-channel` | `device:command` / `device:edit` | 批量下发命令 / 批量切换升级通道 |
 | | `WS /api/v1/devices/:id/desktop/ws` | `device:remote:observe` / `control` | 实时远程桌面观察与键鼠控制网关 |
 | **分组与装机** | `GET/POST/PUT/DELETE /api/v1/groups[/:id]` | `group:manage` | 部门/职场设备分组管理 |
@@ -280,6 +282,7 @@ flowchart LR
 | **Agent 专用** | `POST /api/v1/agent/enroll` & `GET /api/v1/agent/tunnel` | Token / DeviceSecret | 一机一密注册与 Smux v2 隧道接入 |
 | | `GET /api/v1/agent/wechat/db-key` & `POST /api/v1/agent/wechat/*` | DeviceSecret | 缓存密钥复用拉取、联系人/聊天/媒体/UIA 上报 |
 | | `GET /api/v1/agent/ota/download/:id` | DeviceSecret / 公开校验 | 客户端 OTA 二进制与 `.sig` 下载 |
+| | `GET /api/v1/agent/speedtest/ping` & `/down` & `POST .../up` | DeviceSecret | 内网服务端零磁盘流式测速端点（全局 4 并发信号量保护，超限返回 429；下载 64 KiB 只读缓冲循环写出上限 64 MiB，上传流式丢弃上限 32 MiB） |
 | **OTA 中心** | `GET/POST/DELETE /api/v1/ota/releases[/:id]` | `ota:release:manage` | 客户端版本列表、本地上传与激活通道 |
 | | `POST /api/v1/ota/sync-github` & `POST /api/v1/ota/push` & `GET /api/v1/ota/tasks` | `ota:release:manage` / `push:execute` | 同步 `PikachuCN/PCManager` Releases、灰度推送与任务追踪 |
 | **MCMS 与开放** | `GET/PUT /api/v1/integration/mcms/config` & `POST .../test` & `/sync` & `GET .../logs` | `integration:mcms:manage` | MCMS V5 固定资产配置、测通、对账与日志 |

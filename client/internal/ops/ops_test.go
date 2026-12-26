@@ -2,9 +2,17 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -179,5 +187,229 @@ func TestActivationElevationGuardAndPingTracker(t *testing.T) {
 		if err != nil || ip != "127.0.0.1" || rtt <= 0 {
 			t.Fatalf("Win32 iphlpapi 免提权 Ping 127.0.0.1 失败: rtt=%v ip=%q err=%v", rtt, ip, err)
 		}
+	}
+}
+
+func TestNetworkTopologyAndDegradation(t *testing.T) {
+	// 1. 百兆降速判定：有线 100Mbps 触发告警，千兆不告警，Wi-Fi 72Mbps 不误报有线降速
+	eth100 := NetworkTopology{InterfaceType: "ethernet", LinkSpeedMbps: 100}
+	EvaluateLinkDegradation(&eth100)
+	if !eth100.LinkDegraded || !strings.Contains(eth100.LinkWarning, "100 Mbps") {
+		t.Fatalf("有线 100Mbps 未触发百兆降速告警: %+v", eth100)
+	}
+
+	eth1000 := NetworkTopology{InterfaceType: "ethernet", LinkSpeedMbps: 1000}
+	EvaluateLinkDegradation(&eth1000)
+	if eth1000.LinkDegraded || eth1000.LinkWarning != "" {
+		t.Fatalf("有线千兆不应触发降速告警: %+v", eth1000)
+	}
+
+	wifi72 := NetworkTopology{InterfaceType: "wifi", LinkSpeedMbps: 72}
+	EvaluateLinkDegradation(&wifi72)
+	if wifi72.LinkDegraded {
+		t.Fatalf("Wi-Fi 不应误报有线百兆降速: %+v", wifi72)
+	}
+
+	// 2. Windows 实机采集拓扑与 DNS 缓存刷新冒烟
+	topo := GetNetworkTopology()
+	if runtime.GOOS == "windows" {
+		if topo.LocalIP == "" || topo.AdapterName == "" {
+			t.Fatalf("Windows GetNetworkTopology 未识别本机活动网卡: %+v", topo)
+		}
+	}
+}
+
+func TestFourLayerLinkCheckFaultLocalization(t *testing.T) {
+	baseTopo := NetworkTopology{
+		AdapterName:   "以太网",
+		InterfaceType: "ethernet",
+		LinkSpeedMbps: 1000,
+		LocalIP:       "192.168.10.25",
+		CIDRPrefix:    24,
+		GatewayIP:     "192.168.10.1",
+		DNSServers:    []string{"223.5.5.5"},
+	}
+
+	// 场景 1：四层全畅通
+	okDeps := linkCheckDeps{
+		getTopology: func() NetworkTopology { return baseTopo },
+		pingOnce:    func(host string, _ time.Duration) (float64, string, error) { return 2.5, host, nil },
+		lookupHost:  func(_ context.Context, _ string) ([]string, error) { return []string{"110.242.68.66"}, nil },
+		httpProbe:   func(_ context.Context, _ string) (int, float64, error) { return 200, 18.0, nil },
+	}
+	resOK := runFullLinkCheckWithDeps(context.Background(), "https://pc.example.com", okDeps)
+	if resOK.Verdict != "ok" || len(resOK.Hops) != 4 {
+		t.Fatalf("全畅通场景定界异常: %+v", resOK)
+	}
+
+	// 场景 2：L1 默认网关不通
+	gwFailDeps := okDeps
+	gwFailDeps.pingOnce = func(host string, _ time.Duration) (float64, string, error) {
+		if host == "192.168.10.1" {
+			return 0, host, errors.New("timeout")
+		}
+		return 12, host, nil
+	}
+	resGW := runFullLinkCheckWithDeps(context.Background(), "https://pc.example.com", gwFailDeps)
+	if resGW.Verdict != "fail" || !strings.Contains(resGW.Summary, "默认网关") {
+		t.Fatalf("网关故障定界异常: %+v", resGW)
+	}
+
+	// 场景 3：网关和公网 IP 通，但 DNS 域名解析失败
+	dnsFailDeps := okDeps
+	dnsFailDeps.lookupHost = func(_ context.Context, _ string) ([]string, error) {
+		return nil, errors.New("no such host")
+	}
+	resDNS := runFullLinkCheckWithDeps(context.Background(), "https://pc.example.com", dnsFailDeps)
+	if resDNS.Verdict != "fail" || !strings.Contains(resDNS.Summary, "DNS") || !strings.Contains(resDNS.Advice, "刷新 DNS") {
+		t.Fatalf("DNS 故障定界异常: %+v", resDNS)
+	}
+
+	// 场景 4：全链路连通但有线网卡 100Mbps 百兆降速 -> warn
+	degTopo := baseTopo
+	degTopo.LinkSpeedMbps = 100
+	EvaluateLinkDegradation(&degTopo)
+	degDeps := okDeps
+	degDeps.getTopology = func() NetworkTopology { return degTopo }
+	resDeg := runFullLinkCheckWithDeps(context.Background(), "https://pc.example.com", degDeps)
+	if resDeg.Verdict != "warn" || !strings.Contains(resDeg.Summary, "百兆降速") {
+		t.Fatalf("百兆降速告警定界异常: %+v", resDeg)
+	}
+}
+
+func TestTCPPortProbe(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	res := ProbeTCPPort(context.Background(), ln.Addr().String(), 3, time.Second)
+	if !res.Reachable || res.Succeeded != 3 || res.Attempts != 3 {
+		t.Fatalf("本地 TCP 监听端口探测失败: %+v", res)
+	}
+
+	bad := ProbeTCPPort(context.Background(), "invalid-no-port", 2, time.Second)
+	if bad.Reachable || bad.Error == "" {
+		t.Fatalf("无效格式端口探测应报错: %+v", bad)
+	}
+}
+
+func TestDualModeStreamingSpeedTest(t *testing.T) {
+	// 1. 模拟服务端 /api/v1/agent/speedtest/{ping,down,up}
+	var busy429 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Device-ID") != "42" || r.Header.Get("X-Device-Secret") != "sec-ok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if busy429.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/agent/speedtest/ping":
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"pong": true}})
+		case "/api/v1/agent/speedtest/down":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			// 写出 2 MiB 测试流并模拟小间隔让采样回调触发
+			chunk := uploadPseudoRandomBlock
+			for i := 0; i < 32; i++ {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		case "/api/v1/agent/speedtest/up":
+			started := time.Now()
+			n, _ := io.Copy(io.Discard, r.Body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"receivedBytes": n,
+					"durationMs":    time.Since(started).Milliseconds(),
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var progCount atomic.Int32
+	srvRes := RunSpeedTest(context.Background(), SpeedTestOptions{
+		Mode:             SpeedModeServer,
+		ServerURL:        srv.URL,
+		DeviceID:         "42",
+		DeviceSecret:     "sec-ok",
+		HTTPClient:       srv.Client(),
+		DownloadDuration: 800 * time.Millisecond,
+		UploadDuration:   500 * time.Millisecond,
+		ServerDownBytes:  2 * 1024 * 1024,
+		ServerUpBytes:    2 * 1024 * 1024,
+	}, func(SpeedProgress) {
+		progCount.Add(1)
+	})
+	if srvRes.Error != "" || srvRes.DownloadMbps <= 0 || srvRes.UploadMbps <= 0 || len(srvRes.SamplesMbps) == 0 {
+		t.Fatalf("内网服务端双向上下行测速失败: %+v", srvRes)
+	}
+	if progCount.Load() == 0 {
+		t.Fatal("测速进度回调未被触发")
+	}
+
+	// 2. 服务端 429 并发限流友好提示
+	busy429.Store(true)
+	res429 := RunSpeedTest(context.Background(), SpeedTestOptions{
+		Mode:         SpeedModeServer,
+		ServerURL:    srv.URL,
+		DeviceID:     "42",
+		DeviceSecret: "sec-ok",
+		HTTPClient:   srv.Client(),
+	}, nil)
+	if !strings.Contains(res429.Error, "繁忙") {
+		t.Fatalf("429 限流应返回中文繁忙提示: %+v", res429)
+	}
+
+	// 3. 外网宽带测速：模拟下载正常 + 企业防火墙拦截外网上传（403）优雅降级
+	inetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/down" {
+			chunk := uploadPseudoRandomBlock
+			for i := 0; i < 24; i++ {
+				_, _ = w.Write(chunk)
+				time.Sleep(10 * time.Millisecond)
+			}
+			return
+		}
+		if r.URL.Path == "/up" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer inetSrv.Close()
+
+	inetRes := RunSpeedTest(context.Background(), SpeedTestOptions{
+		Mode:              SpeedModeInternet,
+		HTTPClient:        inetSrv.Client(),
+		InternetSources:   []SpeedSource{{Name: "测试镜像节点", URL: inetSrv.URL + "/down"}},
+		InternetUploadURL: inetSrv.URL + "/up",
+		DownloadDuration:  600 * time.Millisecond,
+		UploadDuration:    400 * time.Millisecond,
+	}, nil)
+	if inetRes.Error != "" || inetRes.DownloadMbps <= 0 || !inetRes.UploadRestricted || inetRes.Provider != "测试镜像节点" {
+		t.Fatalf("外网宽带测速及上传受限降级异常: %+v", inetRes)
 	}
 }

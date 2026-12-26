@@ -230,6 +230,74 @@ declare namespace API {
     executedAt?: string;
   }
 
+  export interface NetDiagnoseRequest {
+    runLinkCheck?: boolean;
+    runSpeedTest?: boolean;
+    speedMode?: 'server' | 'internet';
+    tcpProbeTarget?: string;
+  }
+
+  export interface NetworkTopology {
+    adapterName: string;
+    description?: string;
+    interfaceType: 'ethernet' | 'wifi' | 'other' | string;
+    linkSpeedMbps: number;
+    linkDegraded: boolean;
+    linkWarning?: string;
+    localIp: string;
+    cidrPrefix?: number;
+    macAddress?: string;
+    gatewayIp?: string;
+    dnsServers?: string[];
+  }
+
+  export interface HopCheckResult {
+    layer: 'L1_GATEWAY' | 'L2_DNS' | 'L3_SERVER' | 'L4_INTERNET' | string;
+    title: string;
+    target?: string;
+    status: 'ok' | 'warn' | 'fail' | 'skip' | string;
+    latencyMs: number;
+    lossPercent: number;
+    detail?: string;
+  }
+
+  export interface LinkCheckResult {
+    verdict: 'ok' | 'warn' | 'fail' | string;
+    summary: string;
+    advice?: string;
+    hops: HopCheckResult[];
+  }
+
+  export interface TCPProbeResult {
+    target: string;
+    reachable: boolean;
+    attempts: number;
+    succeeded: number;
+    avgLatencyMs: number;
+    error?: string;
+  }
+
+  export interface SpeedTestResult {
+    mode: 'server' | 'internet' | string;
+    provider?: string;
+    downloadMbps: number;
+    uploadMbps: number;
+    pingMs: number;
+    jitterMs: number;
+    samplesMbps?: number[];
+    uploadRestricted?: boolean;
+    note?: string;
+    error?: string;
+  }
+
+  export interface NetDiagnoseReport {
+    checkedAt: string;
+    topology: NetworkTopology;
+    linkCheck?: LinkCheckResult;
+    tcpProbe?: TCPProbeResult;
+    speedTest?: SpeedTestResult;
+  }
+
   export interface EnrollmentToken {
     id: number;
     name: string;

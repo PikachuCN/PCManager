@@ -4,6 +4,7 @@ import {
   CodeOutlined,
   DatabaseOutlined,
   DesktopOutlined,
+  GlobalOutlined,
   HddOutlined,
   ReloadOutlined,
   SendOutlined,
@@ -46,6 +47,7 @@ import {
   MCMS_STATUS_MAP,
   metricColor,
 } from '@/utils/format';
+import NetDiagnosePanel from './NetDiagnosePanel';
 
 const QUICK_COMMANDS = [
   { label: '查询系统与补丁', action: 'exec_shell', command: 'systeminfo | findstr /B /C:"OS"' },
@@ -530,6 +532,21 @@ const DeviceDetailPage: React.FC = () => {
                       </ProCard>
                     </Col>
                   </Row>
+                ),
+              },
+              {
+                key: 'net-diagnose',
+                label: (
+                  <Space size={6}>
+                    <GlobalOutlined />
+                    <span>网络诊断与测速</span>
+                  </Space>
+                ),
+                children: (
+                  <NetDiagnosePanel
+                    device={device}
+                    onAfterRun={() => cmdActionRef.current?.reload()}
+                  />
                 ),
               },
               {

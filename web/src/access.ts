@@ -65,6 +65,7 @@ export default function access(initialState: { currentUser?: API.CurrentUser } |
     canEditDevice: can('device:edit'),
     canDeleteDevice: can('device:delete'),
     canDeviceCommand: can('device:command'),
+    canSendCommand: can('device:command'),
     canViewWall: canAny('device:wall:view', 'device:wall:capture'),
     canWallCapture: can('device:wall:capture'),
     canRemoteObserve: canAny('device:remote:observe', 'device:remote:control'),

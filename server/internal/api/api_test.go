@@ -706,3 +706,243 @@ func TestSystemBrandingCustomizationAndRealtimeBroadcast(t *testing.T) {
 		t.Fatal("timed out waiting for reset update_branding Smux event")
 	}
 }
+
+func TestAgentSpeedtestAndRemoteNetDiagnose(t *testing.T) {
+	srv, ts, cleanup := newTestServer(t)
+	defer cleanup()
+
+	adminTok := loginAdmin(t, ts.URL, "admin", "admin123")
+	adminHdr := map[string]string{"Authorization": "Bearer " + adminTok}
+
+	// 1. Unauthenticated speedtest requests must return 401
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/agent/speedtest/ping"},
+		{http.MethodGet, "/api/v1/agent/speedtest/down?bytes=65536"},
+		{http.MethodPost, "/api/v1/agent/speedtest/up"},
+	} {
+		resp, _ := doJSON(t, tc.method, ts.URL+tc.path, nil, nil)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for unauthenticated %s %s, got %d", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// 2. Enroll an agent to obtain X-Device-ID & X-Device-Secret
+	resp, raw := doJSON(t, http.MethodPost, ts.URL+"/api/v1/agent/enroll", nil, map[string]any{
+		"token":         "PCM-DEFAULT-ENROLL-2026",
+		"hardwareUuid":  "HW-NETDIAG-001",
+		"hostname":      "NETDIAG-PC-01",
+		"clientVersion": "1.0.0",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("enroll failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var enrollEnv struct {
+		Data struct {
+			ID           uint   `json:"id"`
+			DeviceID     string `json:"deviceId"`
+			DeviceSecret string `json:"deviceSecret"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &enrollEnv)
+	devID := enrollEnv.Data.ID
+	agentHdr := map[string]string{
+		"X-Device-ID":     enrollEnv.Data.DeviceID,
+		"X-Device-Secret": enrollEnv.Data.DeviceSecret,
+	}
+
+	// 3. Ping, streaming down (exact byte count + no-store), and streaming up
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/api/v1/agent/speedtest/ping", agentHdr, nil)
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"pong":true`) || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("speedtest ping failed (%d): cc=%q body=%s", resp.StatusCode, resp.Header.Get("Cache-Control"), string(raw))
+	}
+
+	const downSize = 256 * 1024 // 256 KiB
+	reqDown, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/agent/speedtest/down?bytes=%d", ts.URL, downSize), nil)
+	for k, v := range agentHdr {
+		reqDown.Header.Set(k, v)
+	}
+	downResp, err := http.DefaultClient.Do(reqDown)
+	if err != nil {
+		t.Fatalf("speedtest down error: %v", err)
+	}
+	downBody, _ := io.ReadAll(downResp.Body)
+	_ = downResp.Body.Close()
+	if downResp.StatusCode != 200 || len(downBody) != downSize || downResp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("speedtest down mismatch: status=%d len=%d cc=%q", downResp.StatusCode, len(downBody), downResp.Header.Get("Cache-Control"))
+	}
+
+	const upSize = 192 * 1024
+	reqUp, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/agent/speedtest/up", bytes.NewReader(make([]byte, upSize)))
+	for k, v := range agentHdr {
+		reqUp.Header.Set(k, v)
+	}
+	upResp, err := http.DefaultClient.Do(reqUp)
+	if err != nil {
+		t.Fatalf("speedtest up error: %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	_ = upResp.Body.Close()
+	if upResp.StatusCode != 200 || !strings.Contains(string(upBody), fmt.Sprintf(`"receivedBytes":%d`, upSize)) {
+		t.Fatalf("speedtest up mismatch (%d): %s", upResp.StatusCode, string(upBody))
+	}
+
+	// 4. Concurrency guard: fill all 4 slots and verify 5th request gets HTTP 429
+	for i := 0; i < speedtestMaxConcurrency; i++ {
+		srv.speedtestSem <- struct{}{}
+	}
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/api/v1/agent/speedtest/down?bytes=65536", agentHdr, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw), `"code":429`) {
+		t.Fatalf("expected 429 when all 4 speedtest slots busy (down), got (%d): %s", resp.StatusCode, string(raw))
+	}
+	resp, raw = doJSON(t, http.MethodPost, ts.URL+"/api/v1/agent/speedtest/up", agentHdr, map[string]string{"x": "1"})
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(string(raw), `"code":429`) {
+		t.Fatalf("expected 429 when all 4 speedtest slots busy (up), got (%d): %s", resp.StatusCode, string(raw))
+	}
+	for i := 0; i < speedtestMaxConcurrency; i++ {
+		<-srv.speedtestSem
+	}
+
+	// 5. Remote net-diagnose: offline device returns HTTP 409
+	resp, raw = doJSON(t, http.MethodPost, fmt.Sprintf("%s/api/v1/devices/%d/net-diagnose", ts.URL, devID), adminHdr, map[string]any{})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), `"code":409`) {
+		t.Fatalf("expected 409 for offline device net-diagnose, got (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// 6. Cross-group DataScope check returns HTTP 403
+	isoGrp := model.DeviceGroup{Code: "netdiag-iso", Name: "网诊隔离组"}
+	srv.db.Create(&isoGrp)
+	scRole := model.Role{Code: "netdiag_scoped", Name: "受限运维", DataScope: "custom_groups", Status: 1}
+	srv.db.Create(&scRole)
+	srv.db.Create(&model.RolePermission{RoleID: scRole.ID, PermissionCode: "device:command"})
+	srv.db.Create(&model.RoleGroupScope{RoleID: scRole.ID, GroupID: isoGrp.ID})
+	scHash, _ := auth.HashPassword("scoped123")
+	scUser := model.User{Username: "netdiag_user", PasswordHash: scHash, Status: 1}
+	srv.db.Create(&scUser)
+	srv.db.Create(&model.UserRole{UserID: scUser.ID, RoleID: scRole.ID})
+	scTok := loginAdmin(t, ts.URL, "netdiag_user", "scoped123")
+	scHdr := map[string]string{"Authorization": "Bearer " + scTok}
+
+	resp, _ = doJSON(t, http.MethodPost, fmt.Sprintf("%s/api/v1/devices/%d/net-diagnose", ts.URL, devID), scHdr, map[string]any{"runLinkCheck": true})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-group net-diagnose, got %d", resp.StatusCode)
+	}
+
+	// 7. Bring agent online over Smux v2 and execute E2E net_diagnose RPC loopback
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/agent/tunnel"
+	dialHdr := http.Header{}
+	dialHdr.Set("X-Device-ID", enrollEnv.Data.DeviceID)
+	dialHdr.Set("X-Device-Secret", enrollEnv.Data.DeviceSecret)
+	dialHdr.Set("X-Client-Version", "1.0.0")
+
+	agentWS, _, err := websocket.DefaultDialer.Dial(wsURL, dialHdr)
+	if err != nil {
+		t.Fatalf("dial agent tunnel: %v", err)
+	}
+	defer agentWS.Close()
+
+	clientSmux, err := smux.Client(tunnel.NewWSNetConn(agentWS), tunnel.SmuxConfig())
+	if err != nil {
+		t.Fatalf("smux client: %v", err)
+	}
+	defer clientSmux.Close()
+
+	ctrlStream, err := clientSmux.OpenStream()
+	if err != nil {
+		t.Fatalf("open control stream: %v", err)
+	}
+	_, _ = ctrlStream.Write([]byte{tunnel.StreamControlRPC})
+	_ = tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlFrame{ID: "nd-hb", Type: tunnel.FrameTypeRequest, Action: tunnel.ActionHeartbeat})
+	if _, err := tunnel.ReadControlFrame(ctrlStream); err != nil {
+		t.Fatalf("heartbeat ack: %v", err)
+	}
+
+	go func() {
+		for {
+			f, rErr := tunnel.ReadControlFrame(ctrlStream)
+			if rErr != nil {
+				return
+			}
+			if f.Action == tunnel.ActionNetDiagnose {
+				var inReq struct {
+					RunLinkCheck   bool   `json:"runLinkCheck"`
+					RunSpeedTest   bool   `json:"runSpeedTest"`
+					SpeedMode      string `json:"speedMode"`
+					TCPProbeTarget string `json:"tcpProbeTarget"`
+				}
+				_ = json.Unmarshal(f.Payload, &inReq)
+				report := map[string]any{
+					"checkedAt": time.Now().UTC().Format(time.RFC3339),
+					"topology": map[string]any{
+						"adapterName":   "以太网",
+						"description":   "Intel I225-V",
+						"interfaceType": "ethernet",
+						"linkSpeedMbps": 100,
+						"linkDegraded":  true,
+						"linkWarning":   "有线网卡当前协商速率仅 100 Mbps（百兆降速），请检查网线水晶头或交换机端口",
+						"localIp":       "192.168.10.88",
+						"cidrPrefix":    24,
+						"macAddress":    "AA:BB:CC:DD:EE:FF",
+						"gatewayIp":     "192.168.10.1",
+						"dnsServers":    []string{"192.168.10.1", "223.5.5.5"},
+					},
+					"linkCheck": map[string]any{
+						"verdict": "ok",
+						"summary": "四层网络全链路正常",
+						"advice":  "检测到百兆降速，建议更换六类网线",
+						"hops": []map[string]any{
+							{"layer": "L1_GATEWAY", "title": "默认网关", "target": "192.168.10.1", "status": "ok", "latencyMs": 1.2, "lossPercent": 0, "detail": "网关正常"},
+						},
+					},
+					"tcpProbe": map[string]any{
+						"target":       inReq.TCPProbeTarget,
+						"reachable":    true,
+						"attempts":     3,
+						"succeeded":    3,
+						"avgLatencyMs": 2.4,
+					},
+					"speedTest": map[string]any{
+						"mode":         inReq.SpeedMode,
+						"provider":     "PCManager 内网服务端",
+						"downloadMbps": 94.6,
+						"uploadMbps":   91.2,
+						"pingMs":       1.5,
+						"jitterMs":     0.3,
+						"samplesMbps":  []float64{92.1, 95.0, 94.6},
+					},
+				}
+				pl, _ := json.Marshal(report)
+				_ = tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlFrame{
+					ID:      f.ID,
+					Type:    tunnel.FrameTypeResponse,
+					Action:  f.Action,
+					OK:      tunnel.BoolPtr(true),
+					Payload: pl,
+				})
+			}
+		}
+	}()
+
+	resp, raw = doJSON(t, http.MethodPost, fmt.Sprintf("%s/api/v1/devices/%d/net-diagnose", ts.URL, devID), adminHdr, map[string]any{
+		"runLinkCheck":   true,
+		"runSpeedTest":   true,
+		"speedMode":      "server",
+		"tcpProbeTarget": "192.168.10.1:80",
+	})
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), `"linkDegraded":true`) || !strings.Contains(string(raw), `"downloadMbps":94.6`) || !strings.Contains(string(raw), `"target":"192.168.10.1:80"`) {
+		t.Fatalf("remote net-diagnose E2E failed (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	// Verify DeviceCommand & AuditLog recorded
+	var cmdRec model.DeviceCommand
+	if err := srv.db.Where("device_id = ? AND action = ?", devID, tunnel.ActionNetDiagnose).First(&cmdRec).Error; err != nil || cmdRec.Status != "success" || !strings.Contains(cmdRec.Result, "94.6Mbps") {
+		t.Fatalf("expected recorded DeviceCommand for net_diagnose, got %+v err=%v", cmdRec, err)
+	}
+	var auditCnt int64
+	srv.db.Model(&model.AuditLog{}).Where("action = ?", "device.net_diagnose").Count(&auditCnt)
+	if auditCnt == 0 {
+		t.Fatal("expected AuditLog entry for action=device.net_diagnose")
+	}
+}

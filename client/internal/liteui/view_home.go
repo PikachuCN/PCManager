@@ -821,22 +821,27 @@ func (c *Controller) renderArchiveCard(ctx *ui.Context, snap viewSnapshot, p Pal
 }
 
 func (c *Controller) renderToastOverlay(ctx *ui.Context, snap viewSnapshot, p Palette) {
-	bg := p.CardBg
+	// 使用不透明高对比胶囊底色，避免浮层提示与下方文字透叠发花
+	bg := ui.Hex("#18181D")
+	if !p.Dark {
+		bg = ui.Hex("#FFFFFF")
+	}
 	border := p.BorderStrong
 	txtCol := p.TextPrimary
+	dotCol := p.Accent
 	switch snap.toastTone {
 	case ToastSuccess:
-		bg = p.EmeraldBg
 		border = p.EmeraldBorder
 		txtCol = p.Emerald
+		dotCol = p.Emerald
 	case ToastWarning:
-		bg = p.AmberBg
 		border = p.AmberBorder
 		txtCol = p.Amber
+		dotCol = p.Amber
 	case ToastError:
-		bg = p.RoseBg
 		border = p.RoseBorder
 		txtCol = p.Rose
+		dotCol = p.Rose
 	}
 
 	ui.Overlay(ctx, func() {
@@ -844,16 +849,19 @@ func (c *Controller) renderToastOverlay(ctx *ui.Context, snap viewSnapshot, p Pa
 			Absolute().
 			Left(208).
 			Right(16).
-			Bottom(16).
+			Bottom(14).
 			Justify(ui.Center).
 			IgnoreInput(true).
 			Children(func() {
-				ui.Box(ctx).
+				ui.Row(ctx).
 					Padding(7, 14).
+					Gap(7).
 					Radius(8).
 					Background(bg).
 					Border(1, border).
+					AlignItems(ui.Center).
 					Children(func() {
+						ui.Box(ctx).Size(6, 6).Radius(3).Background(dotCol).Shrink(0)
 						ui.Text(ctx, snap.toastText).FontSize(11.5).FontWeight(500).TextColor(txtCol).SingleLine().Ellipsis("...")
 					})
 			})

@@ -39,9 +39,10 @@ type Server struct {
 	wxSvc      *wechat.AssetService
 	mediaCache *wechat.MediaCacheService
 	aiSvc      *wechat.AISummaryService
-	otaSvc     *ota.Service
-	mcmsSvc    *mcms.SyncService
-	geo        *netiputil.GeoResolver
+	otaSvc       *ota.Service
+	mcmsSvc      *mcms.SyncService
+	geo          *netiputil.GeoResolver
+	speedtestSem chan struct{}
 }
 
 // Dependencies bundles constructed services for Server.
@@ -131,9 +132,10 @@ func NewServer(deps Dependencies) *Server {
 		wxSvc:      wxSvc,
 		mediaCache: mediaCache,
 		aiSvc:      aiSvc,
-		otaSvc:     otaSvc,
-		mcmsSvc:    mcmsSvc,
-		geo:        geo,
+		otaSvc:       otaSvc,
+		mcmsSvc:      mcmsSvc,
+		geo:          geo,
+		speedtestSem: make(chan struct{}, speedtestMaxConcurrency),
 	}
 
 	// Wire PC-Tunnel lifecycle & bidirectional Control RPC callbacks
@@ -189,6 +191,11 @@ func (s *Server) Router() *gin.Engine {
 			agentAuth.POST("/audit/screenshot", s.handleAgentAuditScreenshot)
 			agentAuth.POST("/command/:id/result", s.handleAgentCommandResultHTTP)
 			agentAuth.POST("/ota/status", s.handleAgentOtaStatusHTTP)
+
+			// Agent zero-disk streaming speedtest endpoints (bounded 4-slot concurrency)
+			agentAuth.GET("/speedtest/ping", s.handleAgentSpeedtestPing)
+			agentAuth.GET("/speedtest/down", s.handleAgentSpeedtestDown)
+			agentAuth.POST("/speedtest/up", s.handleAgentSpeedtestUp)
 
 			// Agent WeChat digital asset sync endpoints
 			agentAuth.POST("/wechat/db-key", s.handleAgentWxSaveDbKey)
@@ -252,6 +259,7 @@ func (s *Server) Router() *gin.Engine {
 			devs.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDevice)
 			devs.DELETE("/:id", s.RequirePerm("device:delete"), s.handleDeleteDevice)
 			devs.POST("/:id/command", s.RequirePerm("device:command"), s.handleDeviceCommand)
+			devs.POST("/:id/net-diagnose", s.RequirePerm("device:command"), s.handleDeviceNetDiagnose)
 			devs.GET("/:id/commands", s.RequirePerm("device:detail", "device:command"), s.handleListDeviceCommands)
 			devs.GET("/:id/snapshot", s.RequirePerm("device:wall:view", "device:list"), s.handleGetDeviceSnapshot)
 			devs.POST("/:id/snapshot", s.RequirePerm("device:wall:capture"), s.handleCaptureDeviceSnapshot)

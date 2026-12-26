@@ -34,8 +34,18 @@ type viewSnapshot struct {
 	migrationTargets []ops.MigrationTarget
 	activationStatus *ops.ActivationStatus
 	activationLog    string
+	netTab           NetDiagTab
+	netTopology      *ops.NetworkTopology
+	linkCheck        *ops.LinkCheckResult
+	tcpProbe         *ops.TCPProbeResult
 	pingStats        ops.PingStats
 	pingRunning      bool
+	speedMode        string
+	speedRunning     bool
+	speedStage       string
+	speedLiveMbps    float64
+	speedSamples     []float64
+	speedResult      *ops.SpeedTestResult
 	logLines         []string
 	connectivityMsg  string
 }
@@ -68,9 +78,20 @@ type Controller struct {
 	migrationTargets []ops.MigrationTarget
 	activationStatus *ops.ActivationStatus
 	activationLog    string
+	netTab           NetDiagTab
+	netTopology      *ops.NetworkTopology
+	linkCheck        *ops.LinkCheckResult
+	tcpProbe         *ops.TCPProbeResult
 	pingTracker      *ops.PingTracker
 	pingRunning      bool
 	pingCancel       context.CancelFunc
+	speedMode        string
+	speedRunning     bool
+	speedCancel      context.CancelFunc
+	speedStage       string
+	speedLiveMbps    float64
+	speedSamples     []float64
+	speedResult      *ops.SpeedTestResult
 	logLines         []string
 	connectivityMsg  string
 
@@ -83,6 +104,7 @@ type Controller struct {
 	migrateDelSource bool
 	kmsServerInput   string
 	pingHostInput    string
+	tcpTargetInput   string
 	serverURLInput   string
 	enrollTokenInput string
 	inputsSeeded     bool
@@ -97,6 +119,8 @@ func NewController(backend Backend) *Controller {
 		theme:           "dark",
 		activeNav:       NavHome,
 		lastToolNav:     NavBackup,
+		netTab:          NetTabLinkCheck,
+		speedMode:       ops.SpeedModeInternet,
 		selectedBackups: make(map[string]bool),
 		pingTracker:     ops.NewPingTracker("223.5.5.5", 60),
 		pingHostInput:   "223.5.5.5",
@@ -111,20 +135,26 @@ func (c *Controller) Content() mygo.Content {
 	return ui.View(c.view)
 }
 
-// BindWindow 绑定或解绑原生窗口重绘函数。传入 nil 时停止后台测速并清空瞬态输入。
+// BindWindow 绑定或解绑原生窗口重绘函数。传入 nil 时停止后台测速/连续 Ping 并清空瞬态输入。
 func (c *Controller) BindWindow(invalidate func()) {
 	c.mu.Lock()
 	c.invalidateFn = invalidate
 	cancelPing := c.pingCancel
+	cancelSpeed := c.speedCancel
 	if invalidate == nil {
 		c.pingCancel = nil
 		c.pingRunning = false
+		c.speedCancel = nil
+		c.speedRunning = false
 	}
 	c.mu.Unlock()
 
 	if invalidate == nil {
 		if cancelPing != nil {
 			cancelPing()
+		}
+		if cancelSpeed != nil {
+			cancelSpeed()
 		}
 		c.passwordInput = ""
 		c.oldPasswordInput = ""
@@ -160,6 +190,13 @@ func (c *Controller) ClearDetachedCache() {
 	c.migrationTargets = nil
 	c.activationStatus = nil
 	c.activationLog = ""
+	c.netTopology = nil
+	c.linkCheck = nil
+	c.tcpProbe = nil
+	c.speedResult = nil
+	c.speedSamples = nil
+	c.speedStage = ""
+	c.speedLiveMbps = 0
 	c.logLines = nil
 	c.connectivityMsg = ""
 	c.toastText = ""
@@ -241,6 +278,7 @@ func (c *Controller) OpenHome() {
 func (c *Controller) SelectNav(nav NavSection) {
 	if nav != NavNetDiag {
 		c.stopPing()
+		c.stopSpeedTest()
 	}
 	c.mu.Lock()
 	c.activeNav = nav
@@ -256,6 +294,40 @@ func (c *Controller) SelectNav(nav NavSection) {
 	if IsToolNav(nav) && unlocked {
 		c.loadNavDataAsync(nav)
 	}
+	c.Invalidate()
+}
+
+// SelectNetTab 切换「网络诊断」工作台内的三段式子视图（切走时自动停止后台连续 Ping 或测速流）。
+func (c *Controller) SelectNetTab(tab NetDiagTab) {
+	if tab != NetTabPing {
+		c.stopPing()
+	}
+	if tab != NetTabSpeedTest {
+		c.stopSpeedTest()
+	}
+	c.mu.Lock()
+	c.netTab = tab
+	needTopo := c.netTopology == nil
+	c.mu.Unlock()
+	if needTopo {
+		c.loadNavDataAsync(NavNetDiag)
+	}
+	c.Invalidate()
+}
+
+// SelectSpeedMode 切换网速测试模式（"internet" 外网宽带 | "server" 内网服务端）。
+func (c *Controller) SelectSpeedMode(mode string) {
+	if mode != ops.SpeedModeServer {
+		mode = ops.SpeedModeInternet
+	}
+	c.stopSpeedTest()
+	c.mu.Lock()
+	c.speedMode = mode
+	c.speedStage = ""
+	c.speedLiveMbps = 0
+	c.speedSamples = nil
+	c.speedResult = nil
+	c.mu.Unlock()
 	c.Invalidate()
 }
 
@@ -299,6 +371,29 @@ func (c *Controller) snapshot() viewSnapshot {
 	if c.pingTracker != nil {
 		pingStats = c.pingTracker.Stats()
 	}
+	var topo *ops.NetworkTopology
+	if c.netTopology != nil {
+		cp := *c.netTopology
+		cp.DNSServers = append([]string(nil), c.netTopology.DNSServers...)
+		topo = &cp
+	}
+	var lc *ops.LinkCheckResult
+	if c.linkCheck != nil {
+		cp := *c.linkCheck
+		cp.Hops = append([]ops.HopCheckResult(nil), c.linkCheck.Hops...)
+		lc = &cp
+	}
+	var tp *ops.TCPProbeResult
+	if c.tcpProbe != nil {
+		cp := *c.tcpProbe
+		tp = &cp
+	}
+	var sp *ops.SpeedTestResult
+	if c.speedResult != nil {
+		cp := *c.speedResult
+		cp.SamplesMbps = append([]float64(nil), c.speedResult.SamplesMbps...)
+		sp = &cp
+	}
 
 	return viewSnapshot{
 		status:           c.status,
@@ -317,8 +412,18 @@ func (c *Controller) snapshot() viewSnapshot {
 		migrationTargets: append([]ops.MigrationTarget(nil), c.migrationTargets...),
 		activationStatus: act,
 		activationLog:    c.activationLog,
+		netTab:           c.netTab,
+		netTopology:      topo,
+		linkCheck:        lc,
+		tcpProbe:         tp,
 		pingStats:        pingStats,
 		pingRunning:      c.pingRunning,
+		speedMode:        c.speedMode,
+		speedRunning:     c.speedRunning,
+		speedStage:       c.speedStage,
+		speedLiveMbps:    c.speedLiveMbps,
+		speedSamples:     append([]float64(nil), c.speedSamples...),
+		speedResult:      sp,
 		logLines:         append([]string(nil), c.logLines...),
 		connectivityMsg:  c.connectivityMsg,
 	}
@@ -533,6 +638,14 @@ func (c *Controller) loadNavDataAsync(nav NavSection) {
 				c.activationStatus = st
 			}
 			c.mu.Unlock()
+		case NavNetDiag:
+			topo := c.backend.GetNetworkTopology()
+			c.mu.Lock()
+			c.netTopology = &topo
+			c.mu.Unlock()
+			if strings.TrimSpace(c.tcpTargetInput) == "" && topo.GatewayIP != "" {
+				c.tcpTargetInput = topo.GatewayIP + ":80"
+			}
 		case NavServer:
 			logs := c.backend.RecentLogs(100)
 			c.mu.Lock()
@@ -761,6 +874,179 @@ func (c *Controller) stopPing() {
 	cancel := c.pingCancel
 	c.pingCancel = nil
 	c.pingRunning = false
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	c.Invalidate()
+}
+
+func (c *Controller) triggerRefreshTopology() {
+	if c.backend == nil {
+		return
+	}
+	c.runAsync(func() {
+		topo := c.backend.GetNetworkTopology()
+		c.mu.Lock()
+		c.netTopology = &topo
+		c.mu.Unlock()
+		if strings.TrimSpace(c.tcpTargetInput) == "" && topo.GatewayIP != "" {
+			c.tcpTargetInput = topo.GatewayIP + ":80"
+		}
+		c.ShowToast(ToastInfo, "已刷新本机网卡、默认网关与 DNS 信息")
+		c.Invalidate()
+	})
+}
+
+func (c *Controller) triggerFlushDNS() {
+	if c.backend == nil || !c.beginBusy("flush-dns") {
+		return
+	}
+	c.Invalidate()
+	c.runAsync(func() {
+		defer c.endBusy("flush-dns")
+		if err := c.backend.FlushDNSCache(); err != nil {
+			c.ShowToast(ToastError, "刷新 DNS 缓存失败："+err.Error())
+			return
+		}
+		c.ShowToast(ToastSuccess, "已通过 Win32 原生接口清空本机 DNS 解析缓存")
+	})
+}
+
+func (c *Controller) triggerRunLinkCheck() {
+	if c.backend == nil || !c.beginBusy("link-check") {
+		return
+	}
+	c.Invalidate()
+	c.runAsync(func() {
+		defer c.endBusy("link-check")
+		topo := c.backend.GetNetworkTopology()
+		res := c.backend.RunFullLinkCheck(context.Background())
+		c.mu.Lock()
+		c.netTopology = &topo
+		c.linkCheck = &res
+		c.mu.Unlock()
+		switch res.Verdict {
+		case "ok":
+			c.ShowToast(ToastSuccess, res.Summary)
+		case "warn":
+			c.ShowToast(ToastWarning, res.Summary)
+		default:
+			c.ShowToast(ToastError, res.Summary)
+		}
+	})
+}
+
+func (c *Controller) triggerProbeTCP() {
+	if c.backend == nil || !c.beginBusy("tcp-probe") {
+		return
+	}
+	target := strings.TrimSpace(c.tcpTargetInput)
+	c.Invalidate()
+	c.runAsync(func() {
+		defer c.endBusy("tcp-probe")
+		res := c.backend.ProbeTCPPort(context.Background(), target)
+		c.mu.Lock()
+		c.tcpProbe = &res
+		c.mu.Unlock()
+		if res.Reachable {
+			c.ShowToast(ToastSuccess, fmt.Sprintf("端口可达：%s（平均 %.1f ms）", res.Target, res.AvgLatencyMs))
+		} else {
+			c.ShowToast(ToastWarning, "端口不可达："+nonEmpty(res.Error, res.Target))
+		}
+	})
+}
+
+func (c *Controller) triggerToggleSpeedTest() {
+	c.mu.Lock()
+	running := c.speedRunning
+	c.mu.Unlock()
+	if running {
+		c.stopSpeedTest()
+		return
+	}
+	c.startSpeedTest()
+}
+
+func (c *Controller) startSpeedTest() {
+	if c.backend == nil {
+		return
+	}
+	c.stopPing()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.mu.Lock()
+	if c.speedCancel != nil {
+		c.speedCancel()
+	}
+	mode := c.speedMode
+	if mode != ops.SpeedModeServer {
+		mode = ops.SpeedModeInternet
+	}
+	c.speedCancel = cancel
+	c.speedRunning = true
+	c.speedStage = "正在准备流式网速测试..."
+	c.speedLiveMbps = 0
+	c.speedSamples = nil
+	c.speedResult = nil
+	c.mu.Unlock()
+	c.Invalidate()
+
+	c.runAsync(func() {
+		res := c.backend.RunSpeedTest(ctx, mode, func(prog ops.SpeedProgress) {
+			c.mu.Lock()
+			if !c.speedRunning {
+				c.mu.Unlock()
+				return
+			}
+			c.speedStage = prog.StageText
+			if prog.CurrentMbps > 0 {
+				c.speedLiveMbps = prog.CurrentMbps
+				if prog.Phase == "download" {
+					c.speedSamples = append(c.speedSamples, prog.CurrentMbps)
+				}
+			}
+			c.mu.Unlock()
+			c.Invalidate()
+		})
+
+		c.mu.Lock()
+		wasRunning := c.speedRunning
+		c.speedRunning = false
+		c.speedCancel = nil
+		if ctx.Err() == nil && wasRunning {
+			cp := res
+			c.speedResult = &cp
+			if len(res.SamplesMbps) > 0 {
+				c.speedSamples = append([]float64(nil), res.SamplesMbps...)
+			}
+			if res.Error != "" {
+				c.speedStage = "测速失败：" + res.Error
+			} else {
+				c.speedStage = "测速完成 · " + nonEmpty(res.Provider, mode)
+			}
+		} else {
+			c.speedStage = "测速已手动停止"
+		}
+		c.mu.Unlock()
+		c.Invalidate()
+
+		if ctx.Err() == nil && wasRunning {
+			if res.Error != "" {
+				c.ShowToast(ToastError, res.Error)
+			} else if res.UploadRestricted {
+				c.ShowToast(ToastWarning, fmt.Sprintf("下载 %.1f Mbps（外网上传受限）", res.DownloadMbps))
+			} else {
+				c.ShowToast(ToastSuccess, fmt.Sprintf("测速完成：下载 %.1f Mbps · 上传 %.1f Mbps", res.DownloadMbps, res.UploadMbps))
+			}
+		}
+	})
+}
+
+func (c *Controller) stopSpeedTest() {
+	c.mu.Lock()
+	cancel := c.speedCancel
+	c.speedCancel = nil
+	c.speedRunning = false
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()

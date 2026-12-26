@@ -29,6 +29,10 @@ type fakeBackend struct {
 	savedServer  string
 	savedToken   string
 	pingSeq      int
+	flushCalls   int
+	linkCalls    int
+	tcpCalls     int
+	speedCalls   int
 	backupCalled bool
 	logs         []string
 }
@@ -190,12 +194,72 @@ func (f *fakeBackend) QueryActivationStatus(context.Context) (*ops.ActivationSta
 func (f *fakeBackend) RunKMSActivation(context.Context, string) (string, error) {
 	return "产品已成功激活", nil
 }
+func (f *fakeBackend) GetNetworkTopology() ops.NetworkTopology {
+	topo := ops.NetworkTopology{
+		AdapterName:   "以太网",
+		Description:   "Intel Ethernet Connection I219-LM",
+		InterfaceType: "ethernet",
+		LinkSpeedMbps: 100,
+		LocalIP:       "192.168.10.25",
+		CIDRPrefix:    24,
+		MACAddress:    "AA:BB:CC:DD:EE:FF",
+		GatewayIP:     "192.168.10.1",
+		DNSServers:    []string{"223.5.5.5", "114.114.114.114"},
+	}
+	ops.EvaluateLinkDegradation(&topo)
+	return topo
+}
+func (f *fakeBackend) RunFullLinkCheck(context.Context) ops.LinkCheckResult {
+	f.mu.Lock()
+	f.linkCalls++
+	f.mu.Unlock()
+	return ops.LinkCheckResult{
+		Verdict: "warn",
+		Summary: "链路连通但检测到有线网卡百兆降速（当前 100 Mbps）",
+		Advice:  "有线网卡当前协商速率仅 100 Mbps（百兆降速），请检查网线水晶头或交换机端口",
+		Hops: []ops.HopCheckResult{
+			{Layer: ops.LayerGateway, Title: "默认网关", Target: "192.168.10.1", Status: "ok", LatencyMs: 1.2, Detail: "局域网链路畅通，平均 1.2 ms，0% 丢包"},
+			{Layer: ops.LayerDNS, Title: "DNS 解析", Target: "223.5.5.5", Status: "ok", LatencyMs: 14.5, Detail: "域名解析正常（15 ms）"},
+			{Layer: ops.LayerServer, Title: "管理服务端", Target: "pc.example.com", Status: "ok", LatencyMs: 8.4, Detail: "服务端握手正常（HTTP 200）"},
+			{Layer: ops.LayerInternet, Title: "公共互联网", Target: "223.5.5.5 / HTTP", Status: "ok", LatencyMs: 21.0, Detail: "外网连通正常"},
+		},
+	}
+}
+func (f *fakeBackend) FlushDNSCache() error {
+	f.mu.Lock()
+	f.flushCalls++
+	f.mu.Unlock()
+	return nil
+}
+func (f *fakeBackend) ProbeTCPPort(_ context.Context, target string) ops.TCPProbeResult {
+	f.mu.Lock()
+	f.tcpCalls++
+	f.mu.Unlock()
+	return ops.TCPProbeResult{Target: target, Reachable: true, Attempts: 3, Succeeded: 3, AvgLatencyMs: 1.8}
+}
 func (f *fakeBackend) PingHostOnce(string) (float64, string, error) {
 	f.mu.Lock()
 	f.pingSeq++
 	v := float64(10 + f.pingSeq*2)
 	f.mu.Unlock()
 	return v, "223.5.5.5", nil
+}
+func (f *fakeBackend) RunSpeedTest(_ context.Context, mode string, onProgress func(ops.SpeedProgress)) ops.SpeedTestResult {
+	f.mu.Lock()
+	f.speedCalls++
+	f.mu.Unlock()
+	if onProgress != nil {
+		onProgress(ops.SpeedProgress{Phase: "download", StageText: "测速中...", CurrentMbps: 312.5, Percent: 50})
+	}
+	return ops.SpeedTestResult{
+		Mode:         mode,
+		Provider:     "阿里云开源镜像",
+		DownloadMbps: 346.8,
+		UploadMbps:   92.4,
+		PingMs:       11.2,
+		JitterMs:     1.8,
+		SamplesMbps:  []float64{280.4, 315.2, 342.1, 355.8, 348.0, 360.2},
+	}
 }
 func (f *fakeBackend) SaveServerConfig(u, tok string) error {
 	f.mu.Lock()
@@ -287,30 +351,74 @@ func TestHeadlessWidescreenHomeToolboxPasswordAndCacheRelease(t *testing.T) {
 		tt.Frame()
 	}
 
-	// 验证宽幅网络诊断 GPU 折线图无头渲染正常
+	// 验证网络诊断三视图切换（全链路体检 / 连续 Ping 含网关 / 双模网速测试）与原生 GPU 渲染
 	ctrl.SelectNav(NavNetDiag)
-	ctrl.pingTracker.Record(true, 11.4, "")
-	ctrl.pingTracker.Record(true, 14.8, "")
-	ctrl.pingTracker.Record(true, 12.5, "")
-	ctrl.pingTracker.Record(false, 0, "timeout")
-	ctrl.pingTracker.Record(true, 18.2, "")
-	ctrl.pingTracker.Record(true, 13.6, "")
 	tt.Frame()
-	maybeSavePreview(t, tt, "netdiag_light.png")
+	if err := tt.Click("一键刷新DNS"); err != nil {
+		t.Fatalf("点击一键刷新DNS失败: %v", err)
+	}
+	if err := tt.Click("开始四层体检"); err != nil {
+		t.Fatalf("点击开始四层体检失败: %v", err)
+	}
+	if err := tt.Click("探测TCP端口"); err != nil {
+		t.Fatalf("点击探测TCP端口失败: %v", err)
+	}
+	tt.Frame()
+	maybeSavePreview(t, tt, "netdiag_linkcheck.png")
+	if fb.flushCalls != 1 || fb.linkCalls != 1 || fb.tcpCalls != 1 {
+		t.Fatalf("网络体检动作调用次数异常: flush=%d link=%d tcp=%d", fb.flushCalls, fb.linkCalls, fb.tcpCalls)
+	}
+
+	// 切换至子视图 2：连续 Ping（含默认网关快捷目标 + 丢包红柱曲线）
+	if err := tt.Click("网络视图-连续Ping"); err != nil {
+		t.Fatalf("切换至连续Ping视图失败: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("Ping目标-默认网关"); err != nil {
+		t.Fatalf("点击默认网关目标失败: %v", err)
+	}
+	if ctrl.pingHostInput != "192.168.10.1" {
+		t.Fatalf("点击默认网关后未填充网关 IP: %q", ctrl.pingHostInput)
+	}
+	ctrl.pingTracker.Record(true, 1.4, "")
+	ctrl.pingTracker.Record(true, 2.8, "")
+	ctrl.pingTracker.Record(true, 1.9, "")
+	ctrl.pingTracker.Record(false, 0, "timeout")
+	ctrl.pingTracker.Record(true, 3.2, "")
+	ctrl.pingTracker.Record(true, 1.6, "")
+	tt.Frame()
+	maybeSavePreview(t, tt, "netdiag_ping.png")
+
+	// 切换至子视图 3：双模网速测试（内网服务端 / 外网宽带 + 实时速率曲线）
+	if err := tt.Click("网络视图-网速测试"); err != nil {
+		t.Fatalf("切换至网速测试视图失败: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("测速模式-内网"); err != nil {
+		t.Fatalf("切换内网服务端测速模式失败: %v", err)
+	}
+	if err := tt.Click("切换带宽测速"); err != nil {
+		t.Fatalf("点击开始网速测试失败: %v", err)
+	}
+	tt.Frame()
+	maybeSavePreview(t, tt, "netdiag_speed.png")
+	if fb.speedCalls != 1 || ctrl.snapshot().speedResult == nil || ctrl.snapshot().speedResult.DownloadMbps <= 0 {
+		t.Fatalf("网速测试未生效: calls=%d res=%+v", fb.speedCalls, ctrl.snapshot().speedResult)
+	}
 	if img := tt.Image(); img == nil || img.Bounds().Dx() != 950 || img.Bounds().Dy() != 550 {
 		t.Fatalf("950x550 无头渲染图像尺寸异常: %v", img)
 	}
 
 	// 3. 验证 ClearDetachedCache：窗口绑定态 no-op；解绑后释放缓存并重新锁定服务守护态工具区
 	ctrl.ClearDetachedCache()
-	if ctrl.snapshot().backupAnalysis == nil {
+	if ctrl.snapshot().backupAnalysis == nil || ctrl.snapshot().speedResult == nil {
 		t.Fatal("窗口仍绑定时 ClearDetachedCache 不应清空缓存")
 	}
 
 	ctrl.BindWindow(nil)
 	ctrl.ClearDetachedCache()
 	snap := ctrl.snapshot()
-	if snap.backupAnalysis != nil || len(snap.backupTargets) != 0 || len(snap.logLines) != 0 {
+	if snap.backupAnalysis != nil || len(snap.backupTargets) != 0 || len(snap.logLines) != 0 || snap.speedResult != nil || snap.linkCheck != nil {
 		t.Fatalf("解绑后 ClearDetachedCache 未释放缓存切片: %+v", snap)
 	}
 	if snap.toolboxUnlocked {

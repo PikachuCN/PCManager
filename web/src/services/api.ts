@@ -21,6 +21,7 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: BodyInit | null;
   silent?: boolean;
   rawResponse?: boolean;
+  timeout?: number;
 }
 
 function buildUrl(url: string, params?: Record<string, any>): string {
@@ -43,7 +44,8 @@ export async function apiRequest<T = any>(
   url: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { params, data, body, silent, rawResponse, headers: customHeaders, ...rest } = options;
+  const { params, data, body, silent, rawResponse, timeout, headers: customHeaders, ...rest } =
+    options;
   const fullUrl = buildUrl(url, params);
 
   const headers: Record<string, string> = {};
@@ -67,11 +69,27 @@ export async function apiRequest<T = any>(
     ...(customHeaders as Record<string, string> | undefined),
   };
 
-  const resp = await fetch(fullUrl, {
-    ...rest,
-    headers: mergedHeaders,
-    body: fetchBody,
-  });
+  const controller = timeout && timeout > 0 && !rest.signal ? new AbortController() : null;
+  const timerId = controller ? window.setTimeout(() => controller.abort(), timeout) : undefined;
+
+  let resp: Response;
+  try {
+    resp = await fetch(fullUrl, {
+      ...rest,
+      signal: rest.signal ?? controller?.signal,
+      headers: mergedHeaders,
+      body: fetchBody,
+    });
+  } catch (err: any) {
+    if (controller && err?.name === 'AbortError') {
+      const errMsg = '请求超时，请检查目标电脑网络状态后重试';
+      if (!silent) message.error(errMsg);
+      throw new Error(errMsg);
+    }
+    throw err;
+  } finally {
+    if (timerId !== undefined) window.clearTimeout(timerId);
+  }
 
   if (resp.status === 401) {
     clearToken();

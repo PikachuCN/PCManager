@@ -1,0 +1,28 @@
+{
+  "name": "pcmanager-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PCManager 企业级电脑运维与数字资产管理平台 - Ant Design Pro V6 管理后台",
+  "scripts": {
+    "dev": "max dev",
+    "build": "max build",
+    "preview": "max preview",
+    "setup": "max setup",
+    "postinstall": "max setup",
+    "typecheck": "max setup && tsc --noEmit"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^5.6.1",
+    "@ant-design/pro-components": "^2.8.6",
+    "@umijs/max": "^4.4.8",
+    "antd": "^5.24.3",
+    "dayjs": "^1.11.13",
+    "qrcode.react": "^4.2.0",
+    "recharts": "^2.15.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "typescript": "^5.7.3"
+  }
+}

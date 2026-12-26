@@ -1,0 +1,323 @@
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'PingFang SC', 'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ant-pro-layout .ant-pro-layout-content {
+  padding-block: 18px;
+  padding-inline: 22px;
+}
+
+/* 消除侧边栏菜单点击后残留的 :focus 焦点高亮，杜绝跨模块选中残影 */
+.ant-menu-item:focus,
+.ant-menu-item:focus:not(:focus-visible),
+.ant-menu-submenu-title:focus,
+.ant-menu-submenu-title:focus:not(:focus-visible),
+.ant-pro-base-menu-inline-item-title:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.ant-menu-light .ant-menu-item:not(.ant-menu-item-selected):focus-visible,
+.ant-menu-light .ant-menu-submenu-title:focus-visible {
+  outline: none !important;
+  background-color: transparent;
+}
+
+.ant-menu-light .ant-menu-submenu:not(.ant-menu-submenu-selected) > .ant-menu-submenu-title {
+  color: rgba(15, 23, 42, 0.88);
+}
+
+.pcm-mono {
+  font-family: 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, Monaco, monospace;
+}
+
+.pcm-terminal {
+  background: #0d1117;
+  color: #4ade80;
+  font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #1f2937;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.pcm-stat-card {
+  border-radius: 10px;
+  transition: box-shadow 0.2s ease, transform 0.15s ease;
+}
+
+.pcm-stat-card:hover {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+
+/* ================= 16:10 仿真 PC 显示器平铺「设备墙」样式 ================= */
+@keyframes pcmPulseGreen {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+}
+
+.pcm-wall-stage {
+  border-radius: 14px;
+  padding: 20px;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.pcm-wall-stage.is-light {
+  background: linear-gradient(180deg, #f8fafc 0%, #edf2f7 100%);
+  border: 1px solid #dbe4ef;
+}
+
+.pcm-wall-stage.is-dark {
+  background: radial-gradient(circle at 18% 8%, #111c32 0%, #070b14 68%, #04070e 100%);
+  border: 1px solid #1e293b;
+}
+
+.pcm-wall-stage:fullscreen {
+  border-radius: 0;
+  border: none;
+  padding: 20px 24px;
+  overflow-y: auto;
+  height: 100vh;
+  box-sizing: border-box;
+}
+
+/* 单台仿真显示器总容器（屏幕机身 + 金属底座支架） */
+.pcm-monitor-unit {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  user-select: none;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pcm-monitor-unit:hover {
+  transform: translateY(-4px);
+}
+
+/* 16:10 极窄边框金属显示器外壳 */
+.pcm-monitor-bezel {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 12px 12px 9px 9px;
+  padding: 6px 6px 14px 6px;
+  background: linear-gradient(160deg, #2d3748 0%, #111827 52%, #1e293b 100%);
+  box-shadow:
+    0 14px 30px -8px rgba(15, 23, 42, 0.34),
+    0 0 0 1px rgba(148, 163, 184, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: box-shadow 0.2s ease, opacity 0.2s ease;
+  box-sizing: border-box;
+}
+
+.pcm-monitor-unit:hover .pcm-monitor-bezel {
+  box-shadow:
+    0 20px 40px -10px rgba(22, 119, 255, 0.36),
+    0 0 0 1.5px rgba(56, 189, 248, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.pcm-monitor-bezel.is-offline {
+  opacity: 0.85;
+  background: linear-gradient(160deg, #3f4b5e 0%, #1e293b 100%);
+}
+
+/* 顶部极细摄像头指示点 */
+.pcm-monitor-cam {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #0f172a;
+  box-shadow: inset 0 0 1px rgba(148, 163, 184, 0.55);
+}
+
+/* 底部下巴品牌标与电源指示 LED */
+.pcm-monitor-chin {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 2px;
+  height: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 8.5px;
+  letter-spacing: 0.6px;
+  color: rgba(148, 163, 184, 0.65);
+}
+
+.pcm-power-led {
+  width: 6px;
+  height: 3px;
+  border-radius: 999px;
+}
+
+.pcm-power-led.is-online {
+  background: #22c55e;
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.85);
+}
+
+.pcm-power-led.is-locked {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.8);
+}
+
+.pcm-power-led.is-offline {
+  background: #475569;
+}
+
+/* 金属支架颈部 + 底座 */
+.pcm-monitor-neck {
+  width: 14%;
+  min-width: 24px;
+  max-width: 42px;
+  height: 11px;
+  background: linear-gradient(90deg, #64748b 0%, #cbd5e1 45%, #475569 100%);
+  clip-path: polygon(10% 0%, 90% 0%, 100% 100%, 0% 100%);
+  box-shadow: inset 0 2px 3px rgba(15, 23, 42, 0.45);
+}
+
+.pcm-wall-stage.is-dark .pcm-monitor-neck {
+  background: linear-gradient(90deg, #334155 0%, #64748b 48%, #1e293b 100%);
+}
+
+.pcm-monitor-base {
+  width: 40%;
+  min-width: 82px;
+  max-width: 148px;
+  height: 6px;
+  border-radius: 2px 2px 6px 6px;
+  background: linear-gradient(180deg, #cbd5e1 0%, #94a3b8 55%, #64748b 100%);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.22);
+}
+
+.pcm-wall-stage.is-dark .pcm-monitor-base {
+  background: linear-gradient(180deg, #475569 0%, #334155 60%, #1e293b 100%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+/* 显示器内屏 */
+.pcm-monitor-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: linear-gradient(155deg, #0b1220 0%, #111c33 55%, #09101d 100%);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 顶部悬浮状态胶囊 */
+.pcm-screen-pill {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(9, 14, 26, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.pcm-online-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  flex-shrink: 0;
+  animation: pcmPulseGreen 2.2s infinite;
+}
+
+.pcm-offline-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+  flex-shrink: 0;
+}
+
+.pcm-locked-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+/* 悬停快捷操作栏 */
+.pcm-monitor-hover-actions {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -44%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(10, 16, 30, 0.90);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.pcm-monitor-bezel:hover .pcm-monitor-hover-actions {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+
+/* 滚动条精细化 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

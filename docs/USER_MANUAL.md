@@ -1,0 +1,243 @@
+# PCManager 软件使用与全量配置说明书（User & Configuration Manual）
+
+本说明书面向企业 IT 运维工程师、数字资产管理员与系统部署人员，全面涵盖 **PCManager** 的快速部署、首次登录引导、Windows 客户端双层界面与运维工具箱、批量新机入库、16:10 仿真 PC 设备墙、远程桌面协助、微信数字资产与撞单分析、GitHub 全自动 OTA、MCMS V5 对账及全量配置参数字典。
+
+---
+
+## 目录
+
+1. [快速部署与首次登录引导](#1-快速部署与首次登录引导)
+2. [Windows 客户端双轨构建、运行模式与防失联保护](#2-windows-客户端双轨构建运行模式与防失联保护)
+3. [办公电脑批量入库部署方式](#3-办公电脑批量入库部署方式)
+4. [客户端精简主屏与 IT 运维工具箱操作指南](#4-客户端精简主屏与-it-运维工具箱操作指南)
+5. [16:10 仿真 PC「设备墙」与实时远程桌面协助](#5-1610-仿真-pc设备墙与实时远程桌面协助)
+6. [微信数字资产管理、撞单分析与 CRM 对接](#6-微信数字资产管理撞单分析与-crm-对接)
+7. [GitHub 全自动 OTA 升级、Ed25519 验签与熔断管理](#7-github-全自动-ota-升级ed25519-验签与熔断管理)
+8. [RBAC 权限隔离、MCMS V5 对账与数据库备份](#8-rbac-权限隔离mcms-v5-对账与数据库备份)
+9. [全量配置参数参考字典](#9-全量配置参数参考字典)
+10. [常见问题与排障指南（FAQ）](#10-常见问题与排障指南faq)
+
+---
+
+## 1. 快速部署与首次登录引导
+
+### 1.1 启动服务端
+
+**Docker Compose（推荐，开箱零外部依赖）**：
+```bash
+git clone https://github.com/PikachuCN/PCManager.git
+cd PCManager
+docker compose up -d
+```
+
+**单二进制直接运行**：
+```powershell
+# Windows 源码全栈编译并运行
+.\scripts\build-all.ps1 -Version "v1.0.0" -IncludeClient
+.\dist\pcmanager.exe
+```
+
+服务端默认监听 `:5000`，同时承载 Web 管理后台、REST API、`PC-Tunnel` WebSocket 隧道与实时远程桌面网关。多数据库（PostgreSQL / MySQL）与 Nginx HTTPS 配置详见 [`docs/DEPLOYMENT.md`](DEPLOYMENT.md)。
+
+### 1.2 首次登录智能引导与安全改密
+
+1. 首次启动时，服务端自动创建默认超级管理员账号 **`admin`**，初始密码 **`admin123`**，并在控制台打印醒目引导横幅。
+2. 浏览器打开 `http://<服务器IP>:5000` 进入登录页：
+   - 若管理员尚未修改初始密码，页面顶部自动显示蓝色初始凭据卡片（含 **「一键填入」** 按钮与最新 Windows 客户端安装包直链）；
+   - 登录后请立即在右上角菜单 **「修改密码」** 完成改密；改密成功后 `/api/v1/auth/bootstrap-status` 永久返回 `needsPasswordChange: false`，引导卡片自动永久隐藏。
+3. 改密后可在个人中心绑定 **WebAuthn Passkey**（Windows Hello / 指纹 / Face ID / 安全密钥），后续支持一键免密登录（生产域名需启用 HTTPS）。
+
+---
+
+## 2. Windows 客户端双轨构建、运行模式与防失联保护
+
+### 2.1 客户端三种运行模式
+
+PCManager 客户端编译为单一零依赖可执行文件 `pcmanager-agent.exe`（纯 Go + `mygo/ui` GPU 原生绘制，零 WebView2，无需安装 `.NET` 或 `VC++`）：
+
+| 运行模式 | 触发方式 | 内存占用 | 典型场景与行为 |
+| :--- | :--- | :--- | :--- |
+| **系统服务模式 (`--service`)** | Windows SCM 开机自启（`PCManagerService`） | ~7 MB | 运行于 Session 0，**开机未登录即上线**；维持 `PC-Tunnel` 长连接、响应系统命令、执行免 UAC 原子 OTA 升级，并每 3 秒巡检守护当前用户桌面托盘 |
+| **桌面托盘模式 (`--tray`)** | 由系统服务在活跃桌面会话自动拉起 | ~10~14 MB | 默认仅驻留 Win32 任务栏图标不建 GPU 窗口；通过命名管道响应抓拍/远控/微信只读采集；点击托盘打开精简主屏，关闭窗口立即释放 GPU 缓存 |
+| **便携开发模式（无参数）** | 在未安装目录直接双击运行 | ~15~18 MB | 单进程同时提供隧道连接与托盘界面，**IT 运维工具箱免口令直开**，适合开发联调或 IT 带 U 盘现场救急 |
+
+### 2.2 本地双轨编译（记忆开发地址 vs 空地址通用 OTA 包）
+
+```powershell
+# 1. 交互式向导：自动记忆常用服务器地址与口令至 .client-build.local.json（已受 .gitignore 保护）
+.\scripts\build-client.ps1
+
+# 2. 传参直接注入内置服务器地址与注册口令
+.\scripts\build-client.ps1 -ServerUrl "https://pcm.example.com" -EnrollmentToken "PCM-DEFAULT-ENROLL-2026"
+
+# 3. 构建与 GitHub Release 一致的「空地址通用 OTA 升级包」（不覆盖本地记忆）
+.\scripts\build-client.ps1 -NonInteractive -ClearServerUrl
+
+# 4. 生成 Ed25519 密钥并对通用包签名
+.\scripts\generate-ota-keys.ps1
+.\scripts\build-client.ps1 -NonInteractive -ClearServerUrl -Sign
+```
+
+### 2.3 地址优先级与双层防失联保护
+
+1. **升级空地址包 100% 保留配置**：客户端升级通用包覆盖 `.exe` 时绝不清空 `%ProgramData%\PCManager\agent.json`，保留已绑定的 `serverUrl`、`deviceId` 与 `deviceSecret`。
+2. **启动自检与自动回滚**：原子替换新版本前自动备份原文件为 `pcmanager-agent.old.exe`，随后执行 `--healthcheck` 子进程校验；自检或启动失败立即回滚 `.old.exe` 并上报 `rolled_back`。
+3. **新服务器 5 次连败自动回退**：通过后台或工具箱切换至新服务器地址前，客户端自动备份旧服务器凭据；若连续 5 次隧道握手失败，自动恢复上一个已验证连通的服务器配置。
+
+---
+
+## 3. 办公电脑批量入库部署方式
+
+### 方式一：PowerShell 一键静默装机（推荐新电脑快速上线）
+
+1. 登录管理后台进入 **电脑设备中心 → 新机一键入库（`/devices/provision`）**；
+2. 选择目标部门分组与注册口令（或新建有时效/次数限制的口令）；
+3. 复制后台生成的一行安装命令，在目标 Windows 办公电脑以**管理员身份打开 PowerShell** 粘贴回车：
+   ```powershell
+   irm "https://pcm.example.com/api/v1/provision/install.ps1?token=PCM-DEFAULT-ENROLL-2026" | iex
+   ```
+4. 脚本将自动下载最新版 `pcmanager-agent.exe`、校验 `SHA-256`、安装至 `%ProgramFiles%\PCManager\`、注册 `PCManagerService` 系统服务（含故障自动重启恢复策略）并立即连接上线。
+
+### 方式二：手动命令行静默安装 / 卸载
+
+```powershell
+# 管理员终端执行安装并指定服务端地址与注册口令
+.\pcmanager-agent.exe --install --server-url "https://pcm.example.com" --token "PCM-DEFAULT-ENROLL-2026"
+
+# 如需卸载系统服务与自启项
+.\pcmanager-agent.exe --uninstall
+```
+
+---
+
+## 4. 客户端精简主屏与 IT 运维工具箱操作指南
+
+### 4.1 极简状态主屏
+
+左键单击任务栏托盘图标即可弹出 `mygo/ui` 原生精简主屏（支持深色/浅色主题一键切换与窗口关闭零残留内存释放）：
+- **连接状态英雄卡**：展示隧道在线状态、本机计算机名、MCMS 固定资产编号（`ZC-xxxx`）与服务端延迟；
+- **硬件与资产摘要卡**：实时水表条展示 CPU、内存与 C 盘使用率、内网/公网 IP 以及本机受管微信号状态；
+- **快捷操作栏**：「立即同步状态」、「检查更新」、「IT 运维工具箱」。
+
+### 4.2 解锁并使用「IT 运维工具箱」
+
+安装态下点击「IT 运维工具箱」需输入本地管理口令（PBKDF2-SHA256 校验，默认回退 `admin123`，强烈建议首次部署后在工具箱或后台策略中修改）：
+
+1. **备份与还原**：勾选微信 3.x/4.x、企业微信、桌面、文档一键完整复制至目标移动硬盘/U 盘（自包含完整复制，支持 exFAT 无损还原；自动执行硬链接物理体积预估报告、复制完整性校验与 `Retention=1` 旧份清理；还原默认跳过已存在文件，非破坏性）。
+2. **数据迁移**：安全将桌面/文档（`User Shell Folders`）与微信 3.x/4.x 存储目录从 C 盘迁移至 D/E 盘（先复制校验再删源并安全回写配置）。
+3. **系统激活**：只读查询 Windows 授权激活状态，支持一键调用企业合规内网 KMS 服务器激活（精准按系统 ANSI/GBK 解码 `slmgr` 输出，零乱码）。
+4. **网络诊断**：基于 Win32 `iphlpapi.dll` 实现免提权 ICMP Ping 连续采样，实时绘制 GPU 折线图并统计平均延迟、抖动与丢包率。
+5. **服务器配置**：查看稳定 `HardwareUUID`、修改服务端地址与口令、测试握手连通性及查阅环形内存日志。
+
+---
+
+## 5. 16:10 仿真 PC「设备墙」与实时远程桌面协助
+
+### 5.1 仿真 PC 平铺「设备墙」（`/devices/wall`）
+
+- 以 **16:10 现代极窄边框显示器 + 底座支架** 同屏平铺所有授权分组内的受管办公电脑；
+- 支持按分组/在线态/关键字筛选，支持「紧凑巡检 / 标准屏幕 / 高清大屏」三档布局与 **深色机房大屏全屏模式**；
+- **平时 0 截屏开销**：仅在点击 **「一键抓拍全墙画面」** 或开启 30s/60s/5m 定时轮询时按需抓取 ~25KB JPEG 缩略图；
+- **无画面优雅降级**：处于锁屏或未抓拍状态的电脑自动切换为高对比度数字信息屏，清晰呈现 `ZC-xxxx` 资产号、电脑名/保管人、CPU/内存/C 盘进度条、内网/公网 IP 与微信号数。
+
+### 5.2 实时远程桌面工作台（`/remote/desktop/:id`）
+
+- **默认只读观察模式**：进入远控页默认仅查看画面，不拦截键鼠且不打扰员工工作；
+- **一键切换键鼠接管模式**：具备 `device:remote:control` 权限的管理员点击切换控制模式后，被控端屏幕顶部立即显示 Win32 置顶点击穿透红色提示条：*「IT 运维管理员正在远程协助本机」*，满足企业合规透明要求；
+- **多屏与快捷运维**：支持多显示器自由切换、画质/FPS 实时调节、文本剪贴板单向发送、快捷组合键及侧边远程命令终端抽屉；关闭页面或切换只读立即销毁客户端推流与提示条。
+
+---
+
+## 6. 微信数字资产管理、撞单分析与 CRM 对接
+
+> **合规红线**：客户端仅以只读方式访问微信数据与进程内存，严禁 DLL 注入与修改微信数据库；敏感数据库解密密钥（`WxDbKey`）经 `AES-256-GCM` 加密托管。
+
+1. **受管微信号（`/wechat/accounts`）**：自动识别办公电脑上的微信 3.x / 4.x 账号，可维护归属销售备注（归属随微信号而非随电脑），一键远程触发联系人提取。
+2. **全公司去重客户与撞单分析（`/wechat/contacts`）**：
+   - 严格以微信原始 ID（`wxId`，兼容早期非 `wxid_` 自定义原始号）全公司去重；
+   - 当同一客户被公司内多个销售微信号添加（`salesCount > 1`）时自动高亮标识 **「撞单客户」**，并排展示各销售对其的备注与标签；
+   - 管理员维护的客户等级（`Level`）、管理备注与标签**绝不会被后续自动同步覆盖**；支持查阅客户昵称/微信号变更历史时间线。
+3. **按需聊天记录、媒体与语音播放**：点击单个客户触发「同步聊天」按需拉取 `message_N.db` 增量记录（完整解析 64 位应用子类型：转账/红包/文件/链接/引用），按需查看原图并在浏览器通过 `silk-wasm` 原生解码播放 SILK 语音；临时媒体默认保留 7 天自动清理。
+4. **CRM 开放接口**：在服务端配置 `PCM_CRM_API_KEY` 后，企业 CRM 可通过 `X-Api-Key` 调用 `GET /api/crm/contacts?updatedSince=...` 实现增量客户同步并通过 `PUT /api/crm/contacts/:wxid` 回写管理标签。
+
+---
+
+## 7. GitHub 全自动 OTA 升级、Ed25519 验签与熔断管理
+
+1. **直连同步**：服务端默认绑定 `PikachuCN/PCManager`，在 **OTA 版本中心（`/ota/releases`）** 点击「从 GitHub 同步」或开启自动轮询，即可自动下载最新 Windows `amd64`/`arm64` 客户端包并校验 `SHA256SUMS.txt` 与 Ed25519 `.sig` 签名。
+2. **通道与灰度分发**：设备支持划分为 `stable`（稳定通道）、`beta`（灰度测试通道）与 `manual`（手动通道）；可先对 IT 测试组推送 `beta`，验证稳定后再全量激活 `stable`。
+3. **异常熔断**：若某台电脑对同一目标版本连续升级失败 3 次，服务端自动将该设备切入 `manual` 通道并标记熔断告警，避免异常环境反复重试。
+
+---
+
+## 8. RBAC 权限隔离、MCMS V5 对账与数据库备份
+
+1. **多角色与部门 `DataScope` 行级隔离**：进入 **系统与权限管理（`/system/roles`）**，可基于 29 项细粒度权限码灵活装配角色，并将角色数据范围限定为「全部设备」或「指定部门分组」（例如区域销售总监仅可查看本部门电脑的微信撞单情况，无法越权查看其他部门或发起远程控制）。
+2. **MCMS V5 固定资产对账**：进入 **资产与开放平台 → MCMS V5 对接（`/integration/mcms`）** 配置 MCMS 服务地址与 `ak_`/`sk_` 即可自动按 `pc-mgmt` / `SN` / `Hostname` 关联 `ZC-xxxx` 资产编号与保管人；MCMS 侧三步开启接口代码详见 [`docs/MCMS_V5_INTEGRATION.md`](MCMS_V5_INTEGRATION.md)。
+3. **在线热备份与审计日志**：在 **系统管理 → 审计与备份（`/system/logs`）** 随时查阅全部管理操作审计留痕，并一键生成下载数据库热备份。
+
+---
+
+## 9. 全量配置参数参考字典
+
+### 9.1 服务端 `config.yaml` 与 `PCM_*` 环境变量完整对照表
+
+加载优先级：**环境变量 `PCM_*` > `-config config.yaml` > 内置默认值**。
+
+| 环境变量 | YAML 键路径 | 默认值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `PCM_CONFIG` | CLI `-config` | `""` | 指定 YAML 配置文件路径 |
+| `PCM_HTTP_ADDR` | `server.httpAddr` | `:5000` | HTTP / WebSocket 主监听地址 |
+| `PCM_EXTERNAL_URL` | `server.externalUrl` | `http://localhost:5000` | 对外访问基地址（装机脚本与下载链） |
+| `PCM_GIN_MODE` | `server.ginMode` | `release` | Gin 模式：`release` / `debug` / `test` |
+| `PCM_DATA_DIR` | `server.dataDir` | `./data` | 持久化数据目录 |
+| `PCM_DB_DRIVER` | `database.driver` | `sqlite` | 数据库驱动：`sqlite` / `postgres` / `mysql` |
+| `PCM_DB_DSN` | `database.dsn` | `./data/pcmanager.db` | 数据库连接串 |
+| `PCM_DB_MAX_OPEN_CONNS` | `database.maxOpenConns` | `25` | 数据库最大连接数 |
+| `PCM_DB_MAX_IDLE_CONNS` | `database.maxIdleConns` | `5` | 数据库最大空闲连接数 |
+| `PCM_JWT_SECRET` | `auth.jwtSecret` | 自动生成持久化 | JWT 签名密钥（留空存 `data/.jwt_secret`） |
+| `PCM_JWT_EXPIRE_HOURS` | `auth.tokenExpireHours` | `72` | JWT 有效时长（小时） |
+| `PCM_WEBAUTHN_RPID` | `auth.rpId` | `localhost` | Passkey 域名 RP ID |
+| `PCM_WEBAUTHN_ORIGIN` | `auth.rpOrigin` | `http://localhost:5000` | Passkey Origin URL |
+| `PCM_WEBAUTHN_DISPLAY_NAME` | `auth.rpDisplayName` | `PCManager` | Passkey 站点显示名称 |
+| `PCM_ENCRYPTION_KEY` | `security.encryptionKey` | 自动生成持久化 | AES-256-GCM 敏感字段主密钥（留空存 `data/.enc_key`） |
+| `PCM_GITHUB_REPO` | `github.repo` | `PikachuCN/PCManager` | 自动拉取客户端 Release 的 GitHub 仓库 |
+| `PCM_GITHUB_TOKEN` | `github.token` | `""` | 可选 GitHub PAT（私有仓库或提频限额） |
+| `PCM_GITHUB_API_BASE` | `github.apiBase` | `https://api.github.com` | GitHub API 基地址 |
+| `PCM_OTA_PUBLIC_KEY` | `ota.publicKey` | `""` | Base64 Ed25519 OTA 验签公钥 |
+| `PCM_CRM_API_KEY` | `crm.apiKey` | `""` | `/api/crm/*` 鉴权密钥（空则返回 503） |
+| `PCM_AI_BASE_URL` | `ai.baseUrl` | `""` | OpenAI 兼容接口地址（默认停用） |
+| `PCM_AI_API_KEY` | `ai.apiKey` | `""` | OpenAI 兼容接口密钥（默认停用） |
+| `PCM_AI_MODEL` | `ai.model` | `""` | 会话摘要模型名称（如 `deepseek-chat`） |
+
+### 9.2 Windows 客户端编译参数与 `.client-build.local.json` 对照表
+
+| 编译注入变量 (`-ldflags -X`) | `build-client.ps1` 参数 | 本地记忆键 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `main.Version` | `-Version` | — | 客户端版本号（如 `v1.0.0`） |
+| `main.Commit` | 自动取 Git HEAD | — | 构建短哈希 |
+| `main.BuildTime` | 自动生成 UTC | — | 构建时间戳 |
+| `main.DefaultServerURL` | `-ServerUrl` / `-ClearServerUrl` | `serverUrl` | 首次启动默认服务器地址（通用 OTA 包留空） |
+| `main.DefaultEnrollmentToken` | `-EnrollmentToken` | `enrollmentToken` | 首次自动注册口令（通用 OTA 包留空） |
+| `main.OtaPublicKey` | `-OtaPublicKey` | `otaPublicKey` | 内置 Ed25519 验签公钥（Base64） |
+
+### 9.3 GitHub Actions 自动发版 Secrets 与 Variables 清单
+
+| 类别 | 名称 | 必填 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Secret** | `OTA_SIGNING_PRIVATE_KEY` | 推荐 | 由 `generate-ota-keys.*` 生成的 64 字节 Ed25519 私钥 Base64，用于自动产出 `.sig` 签名 |
+| **Variable** | `OTA_PUBLIC_KEY` | 推荐 | 对应的 32 字节 Ed25519 公钥 Base64（留空时流水线自动从私钥派生注入客户端） |
+| **Variable** | `AGENT_SERVER_URL` | 否 | 留空即发通用 OTA 包；仅供私有定制仓库内置固定服务器地址时填写 |
+| **Variable** | `AGENT_ENROLLMENT_TOKEN` | 否 | 同上，仅私有定制仓库内置默认注册口令时填写 |
+
+---
+
+## 10. 常见问题与排障指南（FAQ）
+
+| 问题现象 | 排查与解决方法 |
+| :--- | :--- |
+| **设备墙显示电脑在线但无桌面画面** | 办公电脑当前处于 Windows 锁屏/注销状态，或管理员尚未点击「一键抓拍全墙画面」；此为正常设计，设备墙会自动渲染高对比度数字基础信息屏 |
+| **Nginx 反代后客户端每 60 秒断线重连** | 检查 Nginx `/api/v1/agent/tunnel` 是否遗漏 `proxy_read_timeout 3600s;` 或未关闭 `proxy_buffering off;` |
+| **点击远程桌面提示 403 Forbidden** | 当前账号角色缺少 `device:remote:observe`（或切控制模式缺少 `device:remote:control`）权限，或目标电脑不在角色授权的 `DataScope` 分组内 |
+| **客户端微信联系人首次提取耗时约 30~50 秒，后续秒级完成** | 首次提取需要只读扫描内存并解密 PBKDF2 256000 轮密钥；成功后密钥经 AES-256-GCM 托管至服务端，后续复核首页通过仅需 ~0.5 秒 |
+| **如何彻底恢复忘记的本地 IT 运维工具箱密码** | 管理员可在 PCManager 后台向该电脑推送新口令策略，或在本机管理员权限下删除 `%ProgramData%\PCManager\agent.json` 中口令哈希字段重启客户端回退默认口令 |

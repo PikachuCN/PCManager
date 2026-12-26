@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-server-linux:
+    name: Go Server Linux (vet, test -race, static build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: server/go.sum
+
+      - name: Ensure embed placeholder exists
+        run: |
+          mkdir -p server/webdist/dist
+          if [ ! -f server/webdist/dist/index.html ]; then
+            echo '<!doctype html><html><body>PCManager API Server</body></html>' > server/webdist/dist/index.html
+          fi
+
+      - name: Go vet
+        working-directory: server
+        run: go vet ./...
+
+      - name: Go unit & integration tests (-race)
+        working-directory: server
+        run: go test -v -race -count=1 ./...
+
+      - name: Verify CGO_ENABLED=0 static build (linux/amd64)
+        working-directory: server
+        run: |
+          CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -X main.Version=ci -X main.Commit=${GITHUB_SHA::7} -X main.BuildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o /tmp/pcmanager ./cmd/pcmanager
+          ls -lh /tmp/pcmanager
+
+  go-server-windows:
+    name: Go Server Windows (CGO_ENABLED=0 vet, test, build)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: server/go.sum
+
+      - name: Ensure embed placeholder exists
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path server/webdist/dist -Force | Out-Null
+          if (-not (Test-Path server/webdist/dist/index.html)) {
+            Set-Content -Path server/webdist/dist/index.html -Value '<!doctype html><html><body>PCManager API Server</body></html>' -Encoding UTF8
+          }
+
+      - name: Go vet, test & static build (windows/amd64)
+        working-directory: server
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          go build -trimpath `
+            -ldflags="-s -w -X main.Version=ci -X main.Commit=$commit -X main.BuildTime=$buildTime" `
+            -o "$env:RUNNER_TEMP\pcmanager.exe" ./cmd/pcmanager
+          Get-Item "$env:RUNNER_TEMP\pcmanager.exe" | Select-Object Name, Length
+
+  go-client-windows:
+    name: Go+MyGo Client Windows (vet, test, zero-WebView2 check, build)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: client/go.sum
+
+      - name: Verify zero WebView2 dependency redline
+        shell: pwsh
+        run: |
+          $hits = Select-String -Path (Get-ChildItem -Path client -Recurse -Include *.go,go.mod | Select-Object -ExpandProperty FullName) `
+            -Pattern "WebView2Loader|go-webview2|wailsapp/go-webview2|jchv/go-webview2" -ErrorAction SilentlyContinue
+          if ($hits) {
+            Write-Error "Client violated zero-WebView2 redline:`n$($hits | Out-String)"
+            exit 1
+          }
+
+      - name: Go vet, unit tests & CGO_ENABLED=0 build (windows/amd64)
+        working-directory: client
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: auto
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          go build -trimpath `
+            -ldflags="-s -w -H=windowsgui -X main.Version=ci -X main.Commit=$commit -X main.BuildTime=$buildTime" `
+            -o "$env:RUNNER_TEMP\pcmanager-agent.exe" ./cmd/pcmanager-agent
+          Get-Item "$env:RUNNER_TEMP\pcmanager-agent.exe" | Select-Object Name, Length
+
+  web-admin:
+    name: Web Console (Ant Design Pro V6 typecheck & build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || {
+              echo "::warning::npm ci encountered cross-platform lockfile mismatch; falling back to clean npm install"
+              rm -rf node_modules
+              npm install --no-audit --no-fund --no-package-lock
+            }
+          else
+            npm install --no-audit --no-fund --no-package-lock
+          fi
+
+      - name: TypeScript typecheck
+        working-directory: web
+        run: |
+          npm run typecheck || {
+            echo "::warning::Reconciling platform optional native bindings before retrying typecheck"
+            npm install --no-audit --no-fund --no-package-lock
+            npm run typecheck
+          }
+
+      - name: Build production bundle
+        working-directory: web
+        run: |
+          npm run build
+          ls -lh dist/

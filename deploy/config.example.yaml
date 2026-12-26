@@ -1,0 +1,80 @@
+# ==============================================================================
+# PCManager 企业级电脑运维与数字资产管理平台 — 服务端配置文件示例
+# 加载优先级：环境变量 PCM_* > 本配置文件 > 内置默认值
+# 指定路径方式：./pcmanager -config /opt/pcmanager/config.yaml 或 PCM_CONFIG=...
+# ==============================================================================
+
+server:
+  # HTTP / WebSocket / Agent 隧道 / 远程桌面 WS 主监听地址
+  httpAddr: ":5000"
+  # 服务端公开访问基地址（用于生成一键装机脚本、客户端 OTA 下载链接与 Passkey Origin 回退）
+  externalUrl: "https://pcm.example.com"
+  # Gin 运行模式：release | debug | test
+  ginMode: "release"
+  # 运行数据目录（存放 SQLite 数据库、自动生成的 .jwt_secret/.enc_key、OTA 升级包 releases/、
+  #               设备墙快照 snapshots/、审计截屏 auditshots/、微信按需媒体临时缓存 mediacache/、
+  #               离线 IP 库 geo/ 与在线热备份 backups/）
+  dataDir: "./data"
+
+database:
+  # 数据库驱动：sqlite（默认零依赖，自动开启 WAL + busy_timeout=5000 + foreign_keys=ON）| postgres | mysql
+  driver: "sqlite"
+  # 连接串示例：
+  #   sqlite   : "./data/pcmanager.db"
+  #   postgres : "host=postgres user=pcmanager password=changeme dbname=pcmanager port=5432 sslmode=disable TimeZone=Asia/Shanghai"
+  #   mysql    : "pcmanager:changeme@tcp(mysql:3306)/pcmanager?charset=utf8mb4&parseTime=True&loc=Local"
+  dsn: "./data/pcmanager.db"
+  maxOpenConns: 25
+  maxIdleConns: 5
+
+auth:
+  # JWT 签名密钥（强烈建议生产显式配置 32+ 位随机串；留空则首次启动自动生成并持久化至 data/.jwt_secret）
+  jwtSecret: ""
+  # 登录令牌有效时长（小时）
+  tokenExpireHours: 72
+  # WebAuthn Passkey 免密登录配置（生产环境需与实际 HTTPS 域名完全一致）
+  rpId: "localhost"
+  rpOrigin: "http://localhost:5000"
+  rpDisplayName: "PCManager"
+
+security:
+  # 敏感字段 AES-256-GCM 加密主密钥（用于加密 WxDbKey、MCMS SecretKey 等，落库格式 enc:v1:...）
+  # 强烈建议生产配置独立 32+ 位随机串；留空则首次启动自动生成并持久化至 data/.enc_key
+  encryptionKey: ""
+
+github:
+  # 默认绑定官方仓库 PikachuCN/PCManager，用于定时/手动同步最新 Windows 客户端 Release
+  repo: "PikachuCN/PCManager"
+  # 私有仓库或高频调用时填写具备 Releases 只读权限的 GitHub Personal Access Token
+  token: ""
+  apiBase: "https://api.github.com"
+
+ota:
+  # 可选：Ed25519 升级包签名校验公钥（Base64 编码，由 scripts/generate-ota-keys.* 生成）
+  # 配置后服务端同步或上传客户端升级包时强制校验 .sig 签名，客户端下载后同样验签
+  publicKey: ""
+  # 自动轮询 GitHub Release 周期（分钟，0 表示仅手动同步）
+  syncIntervalMinutes: 60
+  # 单设备单版本连续升级失败熔断阈值（达到后自动切入 manual 通道，防止死循环）
+  maxFailuresBeforeCircuitBreak: 3
+
+crm:
+  # 兼容旧版 PCAssistant CRM 对接接口 (/api/crm/*) 的 X-Api-Key 密钥
+  # 留空则 /api/crm/* 返回 503，防止未配置时误暴露
+  apiKey: ""
+
+ai:
+  # 可选：OpenAI 兼容接口（DeepSeek / 通义千问 / Ollama / OpenAI），用于按需生成微信会话概览
+  # 出于数据合规要求，默认留空停用；仅在公司内部合规授权后配置启用
+  baseUrl: ""
+  apiKey: ""
+  model: ""
+
+retention:
+  # 历史数据自动清理保留天数
+  auditShotDays: 30
+  mediaCacheDays: 7
+  commandHistoryDays: 30
+  auditLogDays: 90
+  openApiLogDays: 30
+  mcmsSyncLogDays: 30

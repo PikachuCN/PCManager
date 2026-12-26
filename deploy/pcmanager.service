@@ -1,0 +1,40 @@
+[Unit]
+Description=PCManager Enterprise PC Operations & Digital Asset Management Server
+Documentation=https://github.com/PikachuCN/PCManager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pcmanager
+Group=pcmanager
+WorkingDirectory=/opt/pcmanager
+
+# 可选环境变量文件（如 PCM_DB_DRIVER、PCM_DB_DSN、PCM_JWT_SECRET、PCM_ENCRYPTION_KEY 等）
+EnvironmentFile=-/opt/pcmanager/.env
+
+# 也可通过环境变量 PCM_CONFIG=/opt/pcmanager/config.yaml 指定配置路径
+ExecStart=/opt/pcmanager/pcmanager -config /opt/pcmanager/config.yaml
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# 面向数百至数千台 PC 长连接隧道提升文件描述符上限
+LimitNOFILE=65535
+LimitNPROC=4096
+
+# Systemd 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pcmanager/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=pcmanager
+
+[Install]
+WantedBy=multi-user.target

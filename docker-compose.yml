@@ -1,0 +1,137 @@
+# ==============================================================================
+# PCManager - Docker Compose 生产编排（一体化单镜像）
+#
+# 使用方式：
+#   1. 默认零依赖 SQLite 模式（推荐中小团队单机快速部署）：
+#      docker compose up -d
+#   2. 启用内置 PostgreSQL 16 模式（推荐中大型企业集群）：
+#      PCM_DB_DRIVER=postgres \
+#      PCM_DB_DSN="host=postgres user=pcmanager password=pcmanager dbname=pcmanager port=5432 sslmode=disable TimeZone=Asia/Shanghai" \
+#      docker compose --profile postgres up -d
+#   3. 启用内置 MySQL 8.4 模式：
+#      PCM_DB_DRIVER=mysql \
+#      PCM_DB_DSN="pcmanager:pcmanager@tcp(mysql:3306)/pcmanager?charset=utf8mb4&parseTime=True&loc=Local" \
+#      docker compose --profile mysql up -d
+#   4. 零停机快速滚动升级（搭配 GHCR 自动发版）：
+#      docker compose pull && docker compose up -d
+# ==============================================================================
+
+services:
+  pcmanager:
+    image: ${PCM_IMAGE:-ghcr.io/pikachucn/pcmanager:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${PCM_VERSION:-dev}
+        COMMIT: ${PCM_COMMIT:-local}
+        BUILD_TIME: ${PCM_BUILD_TIME:-}
+    container_name: pcmanager
+    restart: unless-stopped
+    ports:
+      # Web 管理后台 / REST API / Agent Smux v2 WebSocket 隧道 / 远程桌面 WS / OpenAPI
+      - "${PCM_HTTP_PORT:-5000}:5000"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PCM_HTTP_ADDR: ":5000"
+      PCM_GIN_MODE: ${PCM_GIN_MODE:-release}
+      PCM_DATA_DIR: "/app/data"
+      PCM_EXTERNAL_URL: ${PCM_EXTERNAL_URL:-http://localhost:5000}
+
+      # 数据库配置（默认 SQLite；切换至 postgres/mysql 时设置 PCM_DB_DRIVER 与 PCM_DB_DSN）
+      PCM_DB_DRIVER: ${PCM_DB_DRIVER:-sqlite}
+      PCM_DB_DSN: ${PCM_DB_DSN:-/app/data/pcmanager.db}
+      PCM_DB_MAX_OPEN_CONNS: ${PCM_DB_MAX_OPEN_CONNS:-25}
+      PCM_DB_MAX_IDLE_CONNS: ${PCM_DB_MAX_IDLE_CONNS:-5}
+
+      # 鉴权、敏感字段 AES-256-GCM 加密与 WebAuthn Passkey
+      PCM_JWT_SECRET: ${PCM_JWT_SECRET:-}
+      PCM_JWT_EXPIRE_HOURS: ${PCM_JWT_EXPIRE_HOURS:-72}
+      PCM_ENCRYPTION_KEY: ${PCM_ENCRYPTION_KEY:-}
+      PCM_WEBAUTHN_RPID: ${PCM_WEBAUTHN_RPID:-localhost}
+      PCM_WEBAUTHN_ORIGIN: ${PCM_WEBAUTHN_ORIGIN:-http://localhost:5000}
+      PCM_WEBAUTHN_DISPLAY_NAME: ${PCM_WEBAUTHN_DISPLAY_NAME:-PCManager}
+
+      # GitHub Release 客户端自动同步与 Ed25519 OTA 签名验签公钥（默认绑定 PikachuCN/PCManager）
+      PCM_GITHUB_REPO: ${PCM_GITHUB_REPO:-PikachuCN/PCManager}
+      PCM_GITHUB_TOKEN: ${PCM_GITHUB_TOKEN:-}
+      PCM_OTA_PUBLIC_KEY: ${PCM_OTA_PUBLIC_KEY:-}
+
+      # CRM 兼容开放接口 (/api/crm/*) 与可选 AI 聊天概览（默认关闭，配置后生效）
+      PCM_CRM_API_KEY: ${PCM_CRM_API_KEY:-}
+      PCM_AI_BASE_URL: ${PCM_AI_BASE_URL:-}
+      PCM_AI_API_KEY: ${PCM_AI_API_KEY:-}
+      PCM_AI_MODEL: ${PCM_AI_MODEL:-}
+    volumes:
+      # 持久化 SQLite 数据库、自动生成的密钥、客户端 OTA 包、设备墙快照、审计截屏、媒体临时缓存与热备份
+      - ./data:/app/data
+      # 如需挂载自定义 config.yaml，可取消下行注释
+      # - ./deploy/config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/api/v1/system/version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - pcm-net
+
+  # ============================================================================
+  # 可选 Profile：PostgreSQL 16 数据库（docker compose --profile postgres up -d）
+  # ============================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: pcmanager-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      POSTGRES_DB: ${POSTGRES_DB:-pcmanager}
+      POSTGRES_USER: ${POSTGRES_USER:-pcmanager}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pcmanager}
+    volumes:
+      - pcm_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pcmanager} -d ${POSTGRES_DB:-pcmanager}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - pcm-net
+
+  # ============================================================================
+  # 可选 Profile：MySQL 8.4 数据库（docker compose --profile mysql up -d）
+  # ============================================================================
+  mysql:
+    image: mysql:8.4
+    container_name: pcmanager-mysql
+    profiles: ["mysql"]
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-pcmanager}
+      MYSQL_USER: ${MYSQL_USER:-pcmanager}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-pcmanager}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-pcmanager_root}
+    volumes:
+      - pcm_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u${MYSQL_USER:-pcmanager} -p${MYSQL_PASSWORD:-pcmanager} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - pcm-net
+
+volumes:
+  pcm_postgres_data:
+  pcm_mysql_data:
+
+networks:
+  pcm-net:
+    driver: bridge

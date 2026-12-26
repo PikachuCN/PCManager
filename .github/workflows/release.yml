@@ -1,0 +1,392 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release version tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build-server:
+    name: Build Embedded Single-File Server Binaries
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "version=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build Ant Design Pro V6 frontend once
+        working-directory: web
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || {
+              echo "::warning::npm ci encountered cross-platform lockfile mismatch; falling back to clean npm install"
+              rm -rf node_modules
+              npm install --no-audit --no-fund --no-package-lock
+            }
+          else
+            npm install --no-audit --no-fund --no-package-lock
+          fi
+          npm run build || {
+            echo "::warning::Reconciling platform optional native bindings before retrying build"
+            npm install --no-audit --no-fund --no-package-lock
+            npm run build
+          }
+
+      - name: Embed web/dist into server/webdist/dist
+        run: |
+          mkdir -p server/webdist/dist
+          rm -rf server/webdist/dist/*
+          cp -r web/dist/. server/webdist/dist/
+
+      - name: Set up Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: server/go.sum
+
+      - name: Run Go vet and tests
+        working-directory: server
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Cross-compile server archives (linux-amd64, linux-arm64, windows-amd64)
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}"
+
+          build_target() {
+            local GOOS="$1"
+            local GOARCH="$2"
+            local EXT="$3"
+            local STAGE_DIR="dist/stage-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE_DIR}/deploy"
+
+            (
+              cd server
+              CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+                go build -trimpath -ldflags="${LDFLAGS}" \
+                -o "../${STAGE_DIR}/pcmanager${EXT}" ./cmd/pcmanager
+            )
+
+            cp deploy/config.example.yaml deploy/nginx.conf deploy/pcmanager.service "${STAGE_DIR}/deploy/"
+            cp README.md "${STAGE_DIR}/"
+
+            if [ "${GOOS}" = "windows" ]; then
+              (cd "${STAGE_DIR}" && zip -rq "../pcmanager-${VERSION}-${GOOS}-${GOARCH}.zip" .)
+            else
+              tar -czf "dist/pcmanager-${VERSION}-${GOOS}-${GOARCH}.tar.gz" -C "${STAGE_DIR}" .
+            fi
+            rm -rf "${STAGE_DIR}"
+          }
+
+          build_target linux amd64 ""
+          build_target linux arm64 ""
+          build_target windows amd64 ".exe"
+          ls -lh dist/
+
+      - name: Upload server binary artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-binaries
+          path: dist/pcmanager-*
+
+  build-docker:
+    name: Build & Push Multi-Arch Docker Image (GHCR)
+    runs-on: ubuntu-latest
+    needs: build-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase image name & Docker tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=${{ needs.build-server.outputs.version }}
+            type=semver,pattern={{version}},value=${{ needs.build-server.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.build-server.outputs.version }}
+            type=raw,value=latest,enable=${{ !contains(needs.build-server.outputs.version, '-') }}
+
+      - name: Build and push multi-arch image (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.build-server.outputs.version }}
+            COMMIT=${{ needs.build-server.outputs.commit }}
+            BUILD_TIME=${{ needs.build-server.outputs.build_time }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  build-client:
+    name: Build Signed Windows Agent (amd64 & arm64)
+    runs-on: windows-latest
+    needs: build-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: client/go.sum
+
+      - name: Run client vet, tests & cross-compile windows/amd64 + windows/arm64
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: auto
+          VERSION: ${{ needs.build-server.outputs.version }}
+          COMMIT: ${{ needs.build-server.outputs.commit }}
+          BUILD_TIME: ${{ needs.build-server.outputs.build_time }}
+          AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL || '' }}
+          AGENT_ENROLLMENT_TOKEN: ${{ vars.AGENT_ENROLLMENT_TOKEN || '' }}
+          OTA_PUBLIC_KEY: ${{ vars.OTA_PUBLIC_KEY || '' }}
+          OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+
+          # If private key is provided and OTA_PUBLIC_KEY var is empty, derive public key automatically via Go stdlib
+          $pubKey = $env:OTA_PUBLIC_KEY
+          if ([string]::IsNullOrWhiteSpace($pubKey) -and -not [string]::IsNullOrWhiteSpace($env:OTA_SIGNING_PRIVATE_KEY)) {
+            $deriveSrc = Join-Path $env:RUNNER_TEMP "derive_pub.go"
+            @'
+          package main
+          import (
+            "crypto/ed25519"
+            "encoding/base64"
+            "fmt"
+            "os"
+            "strings"
+          )
+          func main() {
+            raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("OTA_SIGNING_PRIVATE_KEY")))
+            if err != nil { panic(err) }
+            var priv ed25519.PrivateKey
+            switch len(raw) {
+            case ed25519.SeedSize:
+              priv = ed25519.NewKeyFromSeed(raw)
+            case ed25519.PrivateKeySize:
+              priv = ed25519.PrivateKey(raw)
+            default:
+              panic(fmt.Sprintf("invalid ed25519 private key length: %d", len(raw)))
+            }
+            fmt.Print(base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)))
+          }
+          '@ | Set-Content -Path $deriveSrc -Encoding UTF8
+            $pubKey = (& go run $deriveSrc).Trim()
+            Remove-Item $deriveSrc -Force -ErrorAction SilentlyContinue
+          }
+
+          Push-Location client
+          try {
+            go vet ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            go test -v -count=1 ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $ldflags = "-s -w -H=windowsgui" +
+              " -X main.Version=$env:VERSION" +
+              " -X main.Commit=$env:COMMIT" +
+              " -X main.BuildTime=$env:BUILD_TIME" +
+              " -X main.DefaultServerURL=$env:AGENT_SERVER_URL" +
+              " -X main.DefaultEnrollmentToken=$env:AGENT_ENROLLMENT_TOKEN" +
+              " -X main.OtaPublicKey=$pubKey"
+
+            foreach ($arch in @("amd64", "arm64")) {
+              $env:GOOS = "windows"
+              $env:GOARCH = $arch
+              $outExe = "..\dist\PCManager-Agent-$($env:VERSION)-windows-$arch.exe"
+              go build -trimpath -ldflags="$ldflags" -o $outExe ./cmd/pcmanager-agent
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+          # Sign client binaries with Ed25519 if OTA_SIGNING_PRIVATE_KEY secret is configured
+          $signed = "false"
+          if (-not [string]::IsNullOrWhiteSpace($env:OTA_SIGNING_PRIVATE_KEY)) {
+            $signSrc = Join-Path $env:RUNNER_TEMP "sign_ota.go"
+            @'
+          package main
+          import (
+            "crypto/ed25519"
+            "encoding/base64"
+            "fmt"
+            "os"
+            "strings"
+          )
+          func main() {
+            raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(os.Getenv("OTA_SIGNING_PRIVATE_KEY")))
+            if err != nil { panic(err) }
+            var priv ed25519.PrivateKey
+            switch len(raw) {
+            case ed25519.SeedSize:
+              priv = ed25519.NewKeyFromSeed(raw)
+            case ed25519.PrivateKeySize:
+              priv = ed25519.PrivateKey(raw)
+            default:
+              panic(fmt.Sprintf("invalid ed25519 private key length: %d", len(raw)))
+            }
+            for _, target := range os.Args[1:] {
+              data, err := os.ReadFile(target)
+              if err != nil { panic(err) }
+              sig := ed25519.Sign(priv, data)
+              sigB64 := base64.StdEncoding.EncodeToString(sig)
+              if err := os.WriteFile(target+".sig", []byte(sigB64+"\n"), 0644); err != nil { panic(err) }
+              fmt.Printf("Signed %s -> %s.sig\n", target, target)
+            }
+          }
+          '@ | Set-Content -Path $signSrc -Encoding UTF8
+            go run $signSrc `
+              "dist\PCManager-Agent-$($env:VERSION)-windows-amd64.exe" `
+              "dist\PCManager-Agent-$($env:VERSION)-windows-arm64.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item $signSrc -Force -ErrorAction SilentlyContinue
+            $signed = "true"
+          }
+          else {
+            Write-Host "::warning::Secret OTA_SIGNING_PRIVATE_KEY is not configured; releasing unsigned binaries (SHA-256 verification still enforced)."
+          }
+
+          $amd64Hash = (Get-FileHash "dist\PCManager-Agent-$($env:VERSION)-windows-amd64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $arm64Hash = (Get-FileHash "dist\PCManager-Agent-$($env:VERSION)-windows-arm64.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $amd64MB = [math]::Round((Get-Item "dist\PCManager-Agent-$($env:VERSION)-windows-amd64.exe").Length / 1MB, 2)
+          $arm64MB = [math]::Round((Get-Item "dist\PCManager-Agent-$($env:VERSION)-windows-arm64.exe").Length / 1MB, 2)
+
+          @"
+          Version            : $($env:VERSION)
+          Ed25519 Signed     : $signed
+          OTA Public Key     : $(if ([string]::IsNullOrWhiteSpace($pubKey)) { "<unconfigured>" } else { $pubKey })
+          Windows amd64 Size : $amd64MB MB
+          Windows amd64 SHA  : $amd64Hash
+          Windows arm64 Size : $arm64MB MB
+          Windows arm64 SHA  : $arm64Hash
+          "@ | Set-Content -Path "dist\ota-signing-info.txt" -Encoding UTF8
+
+          Get-Content "dist\ota-signing-info.txt"
+
+      - name: Upload Windows client artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-binaries
+          path: |
+            dist/PCManager-Agent-*.exe
+            dist/PCManager-Agent-*.sig
+            dist/ota-signing-info.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-server, build-docker, build-client]
+    steps:
+      - name: Download server binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: server-binaries
+          path: release-assets
+
+      - name: Download Windows client binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: client-binaries
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt & release notes
+        env:
+          VERSION: ${{ needs.build-server.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          (
+            cd release-assets
+            shopt -s nullglob
+            sha256sum pcmanager-* PCManager-Agent-*.exe PCManager-Agent-*.sig > SHA256SUMS.txt
+          )
+          LOWER_REPO="$(echo "${REPO}" | tr '[:upper:]' '[:lower:]')"
+          OTA_INFO="$(cat release-assets/ota-signing-info.txt)"
+
+          cat > release-notes.md << EOF
+          ## PCManager ${VERSION}
+
+          ### Docker 一体化镜像（多架构 \`linux/amd64\` / \`linux/arm64\`）
+          \`\`\`bash
+          docker pull ghcr.io/${LOWER_REPO}:${VERSION}
+          \`\`\`
+
+          ### Windows 客户端安装包（Go + MyGo 纯 GPU · 零 WebView2）与 Ed25519 校验信息
+          \`\`\`text
+          ${OTA_INFO}
+          \`\`\`
+
+          > 已部署的 PCManager 服务端可在管理后台 **OTA 版本中心** 点击「从 GitHub 同步」一键拉取本版本客户端并校验 \`SHA256SUMS.txt\` / Ed25519 \`.sig\` 签名后灰度推送至在线办公电脑。
+          EOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-server.outputs.version }}
+          name: "PCManager ${{ needs.build-server.outputs.version }}"
+          body_path: release-notes.md
+          prerelease: ${{ contains(needs.build-server.outputs.version, '-') }}
+          files: |
+            release-assets/pcmanager-*
+            release-assets/PCManager-Agent-*.exe
+            release-assets/PCManager-Agent-*.sig
+            release-assets/ota-signing-info.txt
+            release-assets/SHA256SUMS.txt
